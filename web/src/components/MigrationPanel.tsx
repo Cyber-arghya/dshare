@@ -42,6 +42,8 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
   const [items, setItems] = useState<SourceItem[]>([]);
   const [jobs, setJobs] = useState<MigrationJob[]>([]);
   const [activeJob, setActiveJob] = useState<MigrationJob | null>(null);
+  const [driveLink, setDriveLink] = useState("");
+  const [importingLink, setImportingLink] = useState(false);
   const [loadingTree, setLoadingTree] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -91,7 +93,10 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
   const handleConnectGmail = async () => {
     setError(null);
     try {
-      const res = await apiFetch<{ auth_url: string }>("/migrate/google/connect");
+      const redirectUri = `${API_BASE}/migrate/google/callback`;
+      const res = await apiFetch<{ auth_url: string }>(
+        `/migrate/google/connect?redirect_uri=${encodeURIComponent(redirectUri)}`
+      );
       window.open(res.auth_url, "dshare-gmail-oauth", "width=520,height=680");
     } catch (err) {
       setError((err as Error).message);
@@ -158,30 +163,80 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
     }
   };
 
+  const handleImportLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!driveLink.trim()) return;
+    setError(null);
+    setImportingLink(true);
+    try {
+      const job = await apiFetch<MigrationJob>("/migrate/import-link", {
+        method: "POST",
+        body: JSON.stringify({ url: driveLink.trim() }),
+      });
+      setDriveLink("");
+      setActiveJob(job);
+      void streamJobProgress(job.id);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setImportingLink(false);
+    }
+  };
+
   const currentSource = crumbs[crumbs.length - 1];
 
   return (
     <div className="flex flex-1 flex-col gap-4">
-      {/* Header / Connect Card */}
-      <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900 p-4">
+      {/* Zero-Warning Link Import Card */}
+      <section className="rounded-2xl border border-emerald-500/30 bg-slate-900 p-4">
         <div className="flex items-center gap-3">
-          <div className="rounded-xl bg-sky-500/10 p-2.5 text-sky-400">
+          <div className="rounded-xl bg-emerald-500/10 p-2.5 text-emerald-400">
             <CloudDownload className="h-5 w-5" />
           </div>
           <div>
             <h2 className="text-sm font-semibold text-slate-100">
-              Server-to-Server Gmail Migration
+              Safe Import via Google Drive Link (No OAuth Warning)
             </h2>
             <p className="text-xs text-slate-400">
-              Copy entire folders from another Gmail directly into your 5TB vault (zero local bandwidth)
+              Share any Drive folder or file as Viewer with the vault admin (or &ldquo;Anyone with the link&rdquo;) and paste the URL below
             </p>
           </div>
+        </div>
+
+        <form onSubmit={handleImportLink} className="mt-3 flex flex-wrap gap-2">
+          <input
+            type="text"
+            required
+            value={driveLink}
+            onChange={(e) => setDriveLink(e.target.value)}
+            placeholder="https://drive.google.com/drive/folders/... or /file/d/..."
+            className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={importingLink}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+          >
+            {importingLink ? "Starting..." : "Import All Files"} <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </form>
+      </section>
+
+      {/* Optional OAuth Connect Card */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900 p-4">
+        <div>
+          <h3 className="text-xs font-semibold text-slate-200">
+            Or Connect Secondary Gmail via OAuth
+          </h3>
+          <p className="text-[11px] text-slate-400">
+            Browse another Gmail&apos;s entire Drive without sharing links manually
+          </p>
         </div>
 
         <button
           type="button"
           onClick={() => void handleConnectGmail()}
-          className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500"
+          className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
         >
           {sessionId ? `Switch Gmail (${sourceEmail})` : "Connect Secondary Gmail"}
         </button>

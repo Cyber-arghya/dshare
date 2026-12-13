@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -594,4 +595,199 @@ func (h *MigrateHandler) StreamStatus(w http.ResponseWriter, r *http.Request) {
 		case <-time.After(1500 * time.Millisecond):
 		}
 	}
+}
+
+type importLinkRequest struct {
+	URL                  string  `json:"url"`
+	TargetParentFolderID *string `json:"target_parent_folder_id"`
+}
+
+var driveIDPattern = regexp.MustCompile(`(?:folders/|/d/|[?&]id=)([a-zA-Z0-9_-]{10,})`)
+
+func extractDriveID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if m := driveIDPattern.FindStringSubmatch(trimmed); len(m) > 1 {
+		return m[1]
+	}
+	if !strings.Contains(trimmed, "/") && len(trimmed) >= 10 {
+		return trimmed
+	}
+	return ""
+}
+
+// ImportByLink imports a shared Google Drive file or folder directly using the master account (zero OAuth warning).
+func (h *MigrateHandler) ImportByLink(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	var req importLinkRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	driveID := extractDriveID(req.URL)
+	if driveID == "" {
+		writeError(w, http.StatusBadRequest, "invalid Google Drive file or folder URL")
+		return
+	}
+
+	user, err := h.Store.GetUserByID(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "user not found")
+		return
+	}
+
+	var targetDBParent *string
+	targetDriveParent := user.DriveRootFolderID
+	if req.TargetParentFolderID != nil && strings.TrimSpace(*req.TargetParentFolderID) != "" {
+		p := strings.TrimSpace(*req.TargetParentFolderID)
+		did, err := h.Store.GetFolderDriveID(r.Context(), p, uid)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "target folder not found")
+			return
+		}
+		targetDBParent = &p
+		targetDriveParent = did
+	}
+
+	meta, err := h.Drive.GetFileMetadata(r.Context(), driveID)
+	if err != nil {
+		writeError(w, http.StatusForbidden, "cannot access Drive link; share it as Viewer with admin or Anyone with link")
+		return
+	}
+
+	job, err := h.Store.CreateMigrationJob(r.Context(), uid, "link:"+meta.Name)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create migration job")
+		return
+	}
+
+	go h.runMasterLinkImport(job.ID, user, meta, targetDBParent, targetDriveParent)
+	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (h *MigrateHandler) runMasterLinkImport(
+	jobID string,
+	user *db.User,
+	rootMeta *gdrive.DriveFileMetadata,
+	rootTargetDBParent *string,
+	rootTargetDriveParent string,
+) {
+	ctx := context.Background()
+	masterToken, err := h.Drive.GetAccessToken(ctx)
+	if err != nil {
+		msg := err.Error()
+		_ = h.Store.FinishMigrationJob(ctx, jobID, "failed", nil, &msg)
+		return
+	}
+
+	type folderNode struct {
+		sourceFolderID    string
+		targetDBParent    *string
+		targetDriveParent string
+	}
+	type plannedFile struct {
+		item              sourceDriveItem
+		targetDBParent    *string
+		targetDriveParent string
+	}
+
+	var filesToCopy []plannedFile
+	var totalBytes int64
+
+	if rootMeta.MimeType != "application/vnd.google-apps.folder" {
+		if !strings.HasPrefix(rootMeta.MimeType, "application/vnd.google-apps.") {
+			filesToCopy = append(filesToCopy, plannedFile{
+				item: sourceDriveItem{
+					ID:       rootMeta.ID,
+					Name:     rootMeta.Name,
+					MimeType: rootMeta.MimeType,
+					Size:     rootMeta.Size,
+				},
+				targetDBParent:    rootTargetDBParent,
+				targetDriveParent: rootTargetDriveParent,
+			})
+			totalBytes = rootMeta.Size
+		}
+	} else {
+		newRootDriveID, err := h.Drive.CreateFolder(ctx, rootMeta.Name, rootTargetDriveParent)
+		if err != nil {
+			msg := err.Error()
+			_ = h.Store.FinishMigrationJob(ctx, jobID, "failed", nil, &msg)
+			return
+		}
+		dbRootFolder, err := h.Store.CreateFolderRecord(ctx, user.ID, rootTargetDBParent, newRootDriveID, rootMeta.Name)
+		if err != nil {
+			msg := err.Error()
+			_ = h.Store.FinishMigrationJob(ctx, jobID, "failed", nil, &msg)
+			return
+		}
+
+		queue := []folderNode{{rootMeta.ID, &dbRootFolder.ID, newRootDriveID}}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+
+			children, err := h.listSourceChildren(ctx, masterToken, cur.sourceFolderID)
+			if err != nil {
+				msg := err.Error()
+				_ = h.Store.FinishMigrationJob(ctx, jobID, "failed", nil, &msg)
+				return
+			}
+
+			for _, item := range children {
+				if item.MimeType == "application/vnd.google-apps.folder" {
+					subDriveID, err := h.Drive.CreateFolder(ctx, item.Name, cur.targetDriveParent)
+					if err != nil {
+						continue
+					}
+					subDB, err := h.Store.CreateFolderRecord(ctx, user.ID, cur.targetDBParent, subDriveID, item.Name)
+					if err != nil {
+						continue
+					}
+					queue = append(queue, folderNode{item.ID, &subDB.ID, subDriveID})
+				} else if !strings.HasPrefix(item.MimeType, "application/vnd.google-apps.") {
+					filesToCopy = append(filesToCopy, plannedFile{
+						item:              item,
+						targetDBParent:    cur.targetDBParent,
+						targetDriveParent: cur.targetDriveParent,
+					})
+					totalBytes += item.Size
+				}
+			}
+		}
+	}
+
+	if user.StorageUsedBytes+totalBytes > user.StorageQuotaBytes {
+		msg := "insufficient storage quota for selected files"
+		_ = h.Store.FinishMigrationJob(ctx, jobID, "failed", nil, &msg)
+		return
+	}
+
+	_ = h.Store.UpdateMigrationJobTotals(ctx, jobID, "running", len(filesToCopy), totalBytes)
+
+	for _, pf := range filesToCopy {
+		newDriveID, copyErr := h.Drive.CopyFile(ctx, pf.item.ID, pf.item.Name, pf.targetDriveParent)
+		if copyErr != nil {
+			if strings.Contains(copyErr.Error(), "userRateLimitExceeded") {
+				cursor := pf.item.ID
+				msg := "paused due to Google 750GB/day rate limit"
+				_ = h.Store.FinishMigrationJob(ctx, jobID, "paused_rate_limit", &cursor, &msg)
+				return
+			}
+			continue
+		}
+		_, err := h.Store.InsertFileAndIncrementUsage(ctx, db.FileRecord{
+			UserID:         user.ID,
+			ParentFolderID: pf.targetDBParent,
+			DriveFileID:    newDriveID,
+			Name:           pf.item.Name,
+			MimeType:       pf.item.MimeType,
+			SizeBytes:      pf.item.Size,
+			IsPhoto:        strings.HasPrefix(pf.item.MimeType, "image/"),
+		})
+		if err == nil {
+			_ = h.Store.IncrementMigrationProgress(ctx, jobID, pf.item.Size)
+		}
+	}
+
+	_ = h.Store.FinishMigrationJob(ctx, jobID, "completed", nil, nil)
 }

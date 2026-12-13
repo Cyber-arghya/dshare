@@ -139,6 +139,7 @@ func main() {
 		r.Get("/migrate/google/connect", migrateHandler.ConnectGoogle)
 		r.Get("/migrate/source-tree", migrateHandler.SourceTree)
 		r.Post("/migrate/start", migrateHandler.StartMigration)
+		r.Post("/migrate/import-link", migrateHandler.ImportByLink)
 		r.Get("/migrate/jobs", migrateHandler.ListJobs)
 		r.Get("/migrate/status/{job_id}", migrateHandler.StreamStatus)
 

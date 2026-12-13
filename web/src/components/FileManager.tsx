@@ -127,11 +127,11 @@ function FileThumbnail({ item }: { item: FileItem }) {
         src={src}
         alt={item.name}
         loading="lazy"
-        className="h-12 w-12 rounded-lg object-cover"
+        className="h-28 w-full rounded-lg object-cover bg-slate-900"
       />
     );
   }
-  return renderItemIcon(item, true);
+  return <div className="flex h-28 w-full items-center justify-center">{renderItemIcon(item, true)}</div>;
 }
 
 export function FileManager({
@@ -760,7 +760,7 @@ export function FileManager({
             </p>
           </div>
         ) : viewMode === "grid" ? (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8">
+          <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
             {filteredFiles.map((item) => {
               const isDropTarget = item.is_folder && dropTargetId === item.id;
               const isSelected = selectedIds.has(item.id);
@@ -850,9 +850,9 @@ export function FileManager({
                       if (item.is_folder) onOpenFolder(item);
                       else onPreview(item);
                     }}
-                    className="flex w-full flex-col items-center pt-3 focus:outline-none"
+                    className="flex w-full flex-col items-center pt-5 focus:outline-none"
                   >
-                    <div className="my-2">
+                    <div className="mb-2 w-full">
                       <FileThumbnail item={item} />
                     </div>
                     <p className="mt-1 w-full truncate text-xs font-medium text-slate-100">

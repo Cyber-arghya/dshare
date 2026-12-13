@@ -35,6 +35,7 @@ type DriveClient interface {
 	MoveFile(ctx context.Context, driveFileID, oldParentID, newParentID string) error
 	RenameFile(ctx context.Context, driveFileID, newName string) error
 	CopyFile(ctx context.Context, driveFileID, newName, targetParentID string) (string, error)
+	GetAccessToken(ctx context.Context) (string, error)
 	DeleteFile(ctx context.Context, driveFileID string) error
 	OpenDownloadStream(ctx context.Context, driveFileID, rangeHeader string) (*http.Response, error)
 	OpenThumbnailStream(ctx context.Context, driveFileID string) (*http.Response, error)
@@ -181,6 +182,11 @@ func (g *GoogleDriveManager) FindOrCreateRootFolder(ctx context.Context, name st
 		return "", err
 	}
 	return created.ID, nil
+}
+
+// GetAccessToken returns a valid OAuth2 access token for the master 5TB account.
+func (g *GoogleDriveManager) GetAccessToken(ctx context.Context) (string, error) {
+	return g.getAccessToken(ctx)
 }
 
 func (g *GoogleDriveManager) getAccessToken(ctx context.Context) (string, error) {

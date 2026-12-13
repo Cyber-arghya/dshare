@@ -295,6 +295,9 @@ func (m *mockDrive) RenameFile(ctx context.Context, driveFileID, newName string)
 func (m *mockDrive) CopyFile(ctx context.Context, driveFileID, newName, targetParentID string) (string, error) {
 	return "copied-drive-id", nil
 }
+func (m *mockDrive) GetAccessToken(ctx context.Context) (string, error) {
+	return "mock-token", nil
+}
 func (m *mockDrive) DeleteFile(ctx context.Context, driveFileID string) error {
 	m.deleted = append(m.deleted, driveFileID)
 	return nil
@@ -526,5 +529,21 @@ func TestMakeCopyName(t *testing.T) {
 	got := makeCopyName("report.pdf", existing)
 	if got != "report-copy-2.pdf" {
 		t.Fatalf("expected report-copy-2.pdf, got %q", got)
+	}
+}
+
+func TestExtractDriveID(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"https://drive.google.com/drive/folders/1vb1WKaqBw_WxBCxDqNQUSq_ioDQXM5pB?usp=sharing", "1vb1WKaqBw_WxBCxDqNQUSq_ioDQXM5pB"},
+		{"https://drive.google.com/file/d/1tL07ZFwYAwPsuqN7FeTwGyhAF93u0vck/view?usp=drive_link", "1tL07ZFwYAwPsuqN7FeTwGyhAF93u0vck"},
+		{"https://drive.google.com/open?id=1A2B3C4D5E6F7G8H9I", "1A2B3C4D5E6F7G8H9I"},
+	}
+	for _, tc := range cases {
+		if got := extractDriveID(tc.in); got != tc.want {
+			t.Fatalf("extractDriveID(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
