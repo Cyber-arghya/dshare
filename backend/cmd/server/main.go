@@ -75,6 +75,13 @@ func main() {
 		Store: store,
 		Drive: driveClient,
 	}
+	migrateHandler := handlers.NewMigrateHandler(
+		store,
+		driveClient,
+		cfg.GoogleClientID,
+		cfg.GoogleClientSecret,
+		cfg.AdminGoogleEmail,
+	)
 
 	r := chi.NewRouter()
 	r.Use(chimw.RealIP)
@@ -99,6 +106,7 @@ func main() {
 	r.Get("/s/{token}/download", shareHandler.DownloadShareLink)
 	r.Get("/files/{id}/stream", fileHandler.StreamMedia)
 	r.Get("/files/{id}/thumbnail", fileHandler.GetThumbnail)
+	r.Get("/migrate/google/callback", migrateHandler.GoogleCallback)
 
 	// Authenticated routes
 	r.Group(func(r chi.Router) {
@@ -127,6 +135,12 @@ func main() {
 		r.Get("/share", shareHandler.ListMyShares)
 		r.Post("/share", shareHandler.CreateShareLink)
 		r.Delete("/share/{id}", shareHandler.RevokeMyShare)
+
+		r.Get("/migrate/google/connect", migrateHandler.ConnectGoogle)
+		r.Get("/migrate/source-tree", migrateHandler.SourceTree)
+		r.Post("/migrate/start", migrateHandler.StartMigration)
+		r.Get("/migrate/jobs", migrateHandler.ListJobs)
+		r.Get("/migrate/status/{job_id}", migrateHandler.StreamStatus)
 
 		// Admin-only routes
 		r.Group(func(r chi.Router) {

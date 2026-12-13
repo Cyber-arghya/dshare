@@ -99,6 +99,22 @@ type ShareLinkItem struct {
 	CreatedAt         time.Time  `json:"created_at"`
 }
 
+// MigrationJob tracks a server-to-server Google Drive migration task.
+type MigrationJob struct {
+	ID           string    `json:"id"`
+	UserID       string    `json:"user_id"`
+	SourceEmail  string    `json:"source_email"`
+	Status       string    `json:"status"`
+	TotalFiles   int       `json:"total_files"`
+	CopiedFiles  int       `json:"copied_files"`
+	TotalBytes   int64     `json:"total_bytes"`
+	CopiedBytes  int64     `json:"copied_bytes"`
+	LastCursor   *string   `json:"last_cursor,omitempty"`
+	ErrorMessage *string   `json:"error_message,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
 // Store defines the persistence operations required by HTTP handlers.
 type Store interface {
 	GetSetting(ctx context.Context, key string) (string, error)
@@ -136,6 +152,12 @@ type Store interface {
 	GetShareLinkByToken(ctx context.Context, token string) (*ShareLinkWithFile, error)
 	ListUserShareLinks(ctx context.Context, userID string) ([]ShareLinkItem, error)
 	DeleteShareLink(ctx context.Context, shareID, userID string) error
+	CreateMigrationJob(ctx context.Context, userID, sourceEmail string) (*MigrationJob, error)
+	GetMigrationJob(ctx context.Context, jobID, userID string) (*MigrationJob, error)
+	ListMigrationJobs(ctx context.Context, userID string) ([]MigrationJob, error)
+	UpdateMigrationJobTotals(ctx context.Context, jobID, status string, totalFiles int, totalBytes int64) error
+	IncrementMigrationProgress(ctx context.Context, jobID string, copiedBytes int64) error
+	FinishMigrationJob(ctx context.Context, jobID, status string, lastCursor, errMsg *string) error
 }
 
 // PgStore implements Store backed by PostgreSQL (Supabase).
@@ -824,4 +846,80 @@ func (s *PgStore) DeleteShareLink(ctx context.Context, shareID, userID string) e
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *PgStore) CreateMigrationJob(ctx context.Context, userID, sourceEmail string) (*MigrationJob, error) {
+	var j MigrationJob
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO migration_jobs (user_id, source_email, status)
+		 VALUES ($1, $2, 'pending')
+		 RETURNING id, user_id, source_email, status, total_files, copied_files, total_bytes, copied_bytes, last_cursor, error_message, created_at, updated_at`,
+		userID, sourceEmail,
+	).Scan(&j.ID, &j.UserID, &j.SourceEmail, &j.Status, &j.TotalFiles, &j.CopiedFiles, &j.TotalBytes, &j.CopiedBytes, &j.LastCursor, &j.ErrorMessage, &j.CreatedAt, &j.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &j, nil
+}
+
+func (s *PgStore) GetMigrationJob(ctx context.Context, jobID, userID string) (*MigrationJob, error) {
+	var j MigrationJob
+	err := s.pool.QueryRow(ctx,
+		`SELECT id, user_id, source_email, status, total_files, copied_files, total_bytes, copied_bytes, last_cursor, error_message, created_at, updated_at
+		 FROM migration_jobs WHERE id = $1 AND user_id = $2`,
+		jobID, userID,
+	).Scan(&j.ID, &j.UserID, &j.SourceEmail, &j.Status, &j.TotalFiles, &j.CopiedFiles, &j.TotalBytes, &j.CopiedBytes, &j.LastCursor, &j.ErrorMessage, &j.CreatedAt, &j.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &j, nil
+}
+
+func (s *PgStore) ListMigrationJobs(ctx context.Context, userID string) ([]MigrationJob, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, user_id, source_email, status, total_files, copied_files, total_bytes, copied_bytes, last_cursor, error_message, created_at, updated_at
+		 FROM migration_jobs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var jobs []MigrationJob
+	for rows.Next() {
+		var j MigrationJob
+		if err := rows.Scan(&j.ID, &j.UserID, &j.SourceEmail, &j.Status, &j.TotalFiles, &j.CopiedFiles, &j.TotalBytes, &j.CopiedBytes, &j.LastCursor, &j.ErrorMessage, &j.CreatedAt, &j.UpdatedAt); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, rows.Err()
+}
+
+func (s *PgStore) UpdateMigrationJobTotals(ctx context.Context, jobID, status string, totalFiles int, totalBytes int64) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE migration_jobs SET status = $1, total_files = $2, total_bytes = $3 WHERE id = $4`,
+		status, totalFiles, totalBytes, jobID,
+	)
+	return err
+}
+
+func (s *PgStore) IncrementMigrationProgress(ctx context.Context, jobID string, copiedBytes int64) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE migration_jobs SET copied_files = copied_files + 1, copied_bytes = copied_bytes + $1 WHERE id = $2`,
+		copiedBytes, jobID,
+	)
+	return err
+}
+
+func (s *PgStore) FinishMigrationJob(ctx context.Context, jobID, status string, lastCursor, errMsg *string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE migration_jobs SET status = $1, last_cursor = $2, error_message = $3 WHERE id = $4`,
+		status, lastCursor, errMsg, jobID,
+	)
+	return err
 }

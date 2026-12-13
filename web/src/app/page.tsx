@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  CloudDownload,
   HardDrive,
   LogOut,
   Shield,
@@ -21,6 +22,7 @@ import {
 import { AdminConsole } from "@/components/AdminConsole";
 import { BinPanel } from "@/components/BinPanel";
 import { Crumb, FileManager } from "@/components/FileManager";
+import { MigrationPanel } from "@/components/MigrationPanel";
 import { MySharesPanel } from "@/components/MySharesPanel";
 import { PreviewDialog } from "@/components/PreviewDialog";
 import { SetupWizard } from "@/components/SetupWizard";
@@ -39,7 +41,7 @@ export default function HomePage() {
     needs_setup: boolean;
     drive_configured: boolean;
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<"vault" | "starred" | "shares" | "bin" | "admin">("vault");
+  const [activeTab, setActiveTab] = useState<"vault" | "starred" | "import" | "shares" | "bin" | "admin">("vault");
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -375,6 +377,17 @@ export default function HomePage() {
               </button>
               <button
                 type="button"
+                onClick={() => setActiveTab("import")}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
+                  activeTab === "import"
+                    ? "bg-sky-500/20 text-sky-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <CloudDownload className="h-3.5 w-3.5" /> Import
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveTab("shares")}
                 className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${
                   activeTab === "shares"
@@ -441,6 +454,13 @@ export default function HomePage() {
           onDownload={handleDownload}
           onShare={setShareTarget}
           onChanged={() => void loadFiles(currentFolderId)}
+        />
+      ) : activeTab === "import" ? (
+        <MigrationPanel
+          onComplete={() => {
+            void loadFiles(currentFolderId);
+            void refreshProfile();
+          }}
         />
       ) : activeTab === "shares" ? (
         <MySharesPanel />

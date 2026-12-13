@@ -242,6 +242,24 @@ func (m *mockStore) DeleteShareLink(ctx context.Context, shareID, userID string)
 	}
 	return db.ErrNotFound
 }
+func (m *mockStore) CreateMigrationJob(ctx context.Context, userID, sourceEmail string) (*db.MigrationJob, error) {
+	return &db.MigrationJob{ID: "job-1", UserID: userID, SourceEmail: sourceEmail, Status: "pending"}, nil
+}
+func (m *mockStore) GetMigrationJob(ctx context.Context, jobID, userID string) (*db.MigrationJob, error) {
+	return nil, db.ErrNotFound
+}
+func (m *mockStore) ListMigrationJobs(ctx context.Context, userID string) ([]db.MigrationJob, error) {
+	return nil, nil
+}
+func (m *mockStore) UpdateMigrationJobTotals(ctx context.Context, jobID, status string, totalFiles int, totalBytes int64) error {
+	return nil
+}
+func (m *mockStore) IncrementMigrationProgress(ctx context.Context, jobID string, copiedBytes int64) error {
+	return nil
+}
+func (m *mockStore) FinishMigrationJob(ctx context.Context, jobID, status string, lastCursor, errMsg *string) error {
+	return nil
+}
 
 type mockDrive struct {
 	lastOrigin string

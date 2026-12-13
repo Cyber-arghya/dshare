@@ -1,0 +1,597 @@
+package handlers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/dshare/private-cloud/internal/db"
+	"github.com/dshare/private-cloud/internal/gdrive"
+	"github.com/dshare/private-cloud/internal/security"
+)
+
+type migrateAuthState struct {
+	UserID      string
+	RedirectURI string
+	ExpiresAt   time.Time
+}
+
+type sourceDriveSession struct {
+	UserID       string
+	Email        string
+	AccessToken  string
+	RefreshToken string
+	ExpiresAt    time.Time
+}
+
+type sourceDriveItem struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	MimeType string `json:"mimeType"`
+	Size     int64  `json:"size,string"`
+}
+
+// MigrateHandler orchestrates server-to-server Multi-Gmail Google Drive transfers.
+type MigrateHandler struct {
+	Store            db.Store
+	Drive            gdrive.DriveClient
+	ClientID         string
+	ClientSecret     string
+	AdminGoogleEmail string
+
+	mu       sync.RWMutex
+	states   map[string]migrateAuthState
+	sessions map[string]sourceDriveSession
+	client   *http.Client
+}
+
+// NewMigrateHandler initializes a MigrateHandler with in-memory ephemeral OAuth state maps.
+func NewMigrateHandler(store db.Store, drive gdrive.DriveClient, clientID, clientSecret, adminEmail string) *MigrateHandler {
+	return &MigrateHandler{
+		Store:            store,
+		Drive:            drive,
+		ClientID:         clientID,
+		ClientSecret:     clientSecret,
+		AdminGoogleEmail: adminEmail,
+		states:           make(map[string]migrateAuthState),
+		sessions:         make(map[string]sourceDriveSession),
+		client:           &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+func (h *MigrateHandler) resolveOAuthCreds(ctx context.Context) (string, string, error) {
+	cid := h.ClientID
+	csec := h.ClientSecret
+	if cid == "" {
+		cid, _ = h.Store.GetSetting(ctx, "google_client_id")
+	}
+	if csec == "" {
+		csec, _ = h.Store.GetSetting(ctx, "google_client_secret")
+	}
+	if cid == "" || csec == "" {
+		return "", "", fmt.Errorf("google oauth client credentials are not configured")
+	}
+	return cid, csec, nil
+}
+
+// ConnectGoogle generates an OAuth2 consent URL for connecting a secondary Gmail account.
+func (h *MigrateHandler) ConnectGoogle(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	cid, _, err := h.resolveOAuthCreds(r.Context())
+	if err != nil {
+		writeError(w, http.StatusPreconditionFailed, err.Error())
+		return
+	}
+
+	redirectURI := strings.TrimSpace(r.URL.Query().Get("redirect_uri"))
+	if redirectURI == "" {
+		redirectURI = "http://localhost:8080/migrate/google/callback"
+	}
+
+	state, err := security.GenerateRandomHex(16)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate oauth state")
+		return
+	}
+
+	h.mu.Lock()
+	h.states[state] = migrateAuthState{
+		UserID:      uid,
+		RedirectURI: redirectURI,
+		ExpiresAt:   time.Now().Add(10 * time.Minute),
+	}
+	h.mu.Unlock()
+
+	params := url.Values{}
+	params.Set("client_id", cid)
+	params.Set("redirect_uri", redirectURI)
+	params.Set("response_type", "code")
+	params.Set("scope", "https://www.googleapis.com/auth/drive")
+	params.Set("access_type", "offline")
+	params.Set("prompt", "consent")
+	params.Set("state", state)
+
+	writeJSON(w, http.StatusOK, map[string]string{
+		"auth_url": "https://accounts.google.com/o/oauth2/v2/auth?" + params.Encode(),
+	})
+}
+
+// GoogleCallback exchanges the OAuth2 code and returns an HTML page that notifies the opener window.
+func (h *MigrateHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
+	state := strings.TrimSpace(r.URL.Query().Get("state"))
+	code := strings.TrimSpace(r.URL.Query().Get("code"))
+	if state == "" || code == "" {
+		http.Error(w, "missing state or code", http.StatusBadRequest)
+		return
+	}
+
+	h.mu.Lock()
+	st, ok := h.states[state]
+	delete(h.states, state)
+	h.mu.Unlock()
+	if !ok || time.Now().After(st.ExpiresAt) {
+		http.Error(w, "invalid or expired oauth state", http.StatusBadRequest)
+		return
+	}
+
+	cid, csec, err := h.resolveOAuthCreds(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	form := url.Values{}
+	form.Set("code", code)
+	form.Set("client_id", cid)
+	form.Set("client_secret", csec)
+	form.Set("redirect_uri", st.RedirectURI)
+	form.Set("grant_type", "authorization_code")
+
+	tokenRes, err := h.client.PostForm("https://oauth2.googleapis.com/token", form)
+	if err != nil {
+		http.Error(w, "failed to exchange token", http.StatusBadGateway)
+		return
+	}
+	defer tokenRes.Body.Close()
+
+	if tokenRes.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(tokenRes.Body, 2048))
+		http.Error(w, "google token exchange failed: "+string(body), http.StatusBadGateway)
+		return
+	}
+
+	var tok struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int    `json:"expires_in"`
+	}
+	if err := json.NewDecoder(tokenRes.Body).Decode(&tok); err != nil || tok.AccessToken == "" {
+		http.Error(w, "invalid token payload", http.StatusBadGateway)
+		return
+	}
+
+	email := h.fetchSourceEmail(r.Context(), tok.AccessToken)
+	sessionID, err := security.GenerateRandomHex(16)
+	if err != nil {
+		http.Error(w, "failed to create session", http.StatusInternalServerError)
+		return
+	}
+
+	exp := tok.ExpiresIn
+	if exp <= 0 {
+		exp = 3600
+	}
+	h.mu.Lock()
+	h.sessions[sessionID] = sourceDriveSession{
+		UserID:       st.UserID,
+		Email:        email,
+		AccessToken:  tok.AccessToken,
+		RefreshToken: tok.RefreshToken,
+		ExpiresAt:    time.Now().Add(time.Duration(exp) * time.Second),
+	}
+	h.mu.Unlock()
+
+	safeEmail := html.EscapeString(email)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = fmt.Fprintf(w, `<!doctype html><html><body style="background:#0f172a;color:#f8fafc;font-family:sans-serif;padding:24px;">
+<h3>Connected %s</h3><p>You can close this window and return to Dshare.</p>
+<script>
+if (window.opener) {
+  window.opener.postMessage({ type: "dshare-migrate-auth", session_id: %q, email: %q }, "*");
+  window.close();
+}
+</script></body></html>`, safeEmail, sessionID, email)
+}
+
+func (h *MigrateHandler) fetchSourceEmail(ctx context.Context, accessToken string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)", nil)
+	if err != nil {
+		return "secondary-gmail"
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	res, err := h.client.Do(req)
+	if err != nil {
+		return "secondary-gmail"
+	}
+	defer res.Body.Close()
+
+	var about struct {
+		User struct {
+			EmailAddress string `json:"emailAddress"`
+		} `json:"user"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&about); err == nil && about.User.EmailAddress != "" {
+		return about.User.EmailAddress
+	}
+	return "secondary-gmail"
+}
+
+func (h *MigrateHandler) getSession(sessionID, userID string) (sourceDriveSession, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	sess, ok := h.sessions[sessionID]
+	return sess, ok && sess.UserID == userID
+}
+
+func (h *MigrateHandler) listSourceChildren(ctx context.Context, accessToken, folderID string) ([]sourceDriveItem, error) {
+	var all []sourceDriveItem
+	pageToken := ""
+	q := fmt.Sprintf("'%s' in parents and trashed = false", strings.ReplaceAll(folderID, "'", "\\'"))
+
+	for {
+		params := url.Values{}
+		params.Set("q", q)
+		params.Set("pageSize", "100")
+		params.Set("fields", "nextPageToken,files(id,name,mimeType,size)")
+		if pageToken != "" {
+			params.Set("pageToken", pageToken)
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/files?"+params.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+
+		res, err := h.client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+
+		var page struct {
+			NextPageToken string            `json:"nextPageToken"`
+			Files         []sourceDriveItem `json:"files"`
+		}
+		decodeErr := json.NewDecoder(res.Body).Decode(&page)
+		res.Body.Close()
+
+		if res.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("source drive list failed (%d)", res.StatusCode)
+		}
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+
+		all = append(all, page.Files...)
+		if page.NextPageToken == "" {
+			break
+		}
+		pageToken = page.NextPageToken
+	}
+	return all, nil
+}
+
+// SourceTree lists folders and files inside the connected secondary Google Drive.
+func (h *MigrateHandler) SourceTree(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	sessionID := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	folderID := strings.TrimSpace(r.URL.Query().Get("folder_id"))
+	if folderID == "" {
+		folderID = "root"
+	}
+
+	sess, ok := h.getSession(sessionID, uid)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "migration session expired or not found")
+		return
+	}
+
+	items, err := h.listSourceChildren(r.Context(), sess.AccessToken, folderID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if items == nil {
+		items = []sourceDriveItem{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"email": sess.Email, "items": items})
+}
+
+type startMigrationRequest struct {
+	SessionID            string  `json:"session_id"`
+	SourceFolderID       string  `json:"source_folder_id"`
+	TargetParentFolderID *string `json:"target_parent_folder_id"`
+}
+
+// StartMigration queues a recursive server-to-server copy job.
+func (h *MigrateHandler) StartMigration(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	var req startMigrationRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	sess, ok := h.getSession(strings.TrimSpace(req.SessionID), uid)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "migration session expired or not found")
+		return
+	}
+	if h.AdminGoogleEmail == "" {
+		writeError(w, http.StatusPreconditionFailed, "ADMIN_GOOGLE_EMAIL is not configured on backend")
+		return
+	}
+
+	user, err := h.Store.GetUserByID(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "user not found")
+		return
+	}
+
+	var targetDBParent *string
+	targetDriveParent := user.DriveRootFolderID
+	if req.TargetParentFolderID != nil && strings.TrimSpace(*req.TargetParentFolderID) != "" {
+		p := strings.TrimSpace(*req.TargetParentFolderID)
+		driveID, err := h.Store.GetFolderDriveID(r.Context(), p, uid)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "target folder not found")
+			return
+		}
+		targetDBParent = &p
+		targetDriveParent = driveID
+	}
+
+	sourceFolderID := strings.TrimSpace(req.SourceFolderID)
+	if sourceFolderID == "" {
+		sourceFolderID = "root"
+	}
+
+	job, err := h.Store.CreateMigrationJob(r.Context(), uid, sess.Email)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create migration job")
+		return
+	}
+
+	go h.runServerToServerMigration(job.ID, user, sess, sourceFolderID, targetDBParent, targetDriveParent)
+
+	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (h *MigrateHandler) runServerToServerMigration(
+	jobID string,
+	user *db.User,
+	sess sourceDriveSession,
+	rootSourceFolderID string,
+	rootTargetDBParent *string,
+	rootTargetDriveParent string,
+) {
+	ctx := context.Background()
+	defer func() {
+		// Revoke temporary source token once migration finishes.
+		_, _ = h.client.PostForm("https://oauth2.googleapis.com/revoke", url.Values{"token": {sess.AccessToken}})
+		h.mu.Lock()
+		delete(h.sessions, sess.UserID)
+		h.mu.Unlock()
+	}()
+
+	type folderNode struct {
+		sourceFolderID    string
+		targetDBParent    *string
+		targetDriveParent string
+	}
+	type plannedFile struct {
+		item              sourceDriveItem
+		targetDBParent    *string
+		targetDriveParent string
+	}
+
+	queue := []folderNode{{rootSourceFolderID, rootTargetDBParent, rootTargetDriveParent}}
+	var filesToCopy []plannedFile
+	var totalBytes int64
+
+	// 1. Recursive BFS traversal to discover files and recreate subfolder hierarchy.
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+
+		children, err := h.listSourceChildren(ctx, sess.AccessToken, cur.sourceFolderID)
+		if err != nil {
+			msg := err.Error()
+			_ = h.Store.FinishMigrationJob(ctx, jobID, "failed", nil, &msg)
+			return
+		}
+
+		for _, item := range children {
+			if item.MimeType == "application/vnd.google-apps.folder" {
+				newDriveFolderID, err := h.Drive.CreateFolder(ctx, item.Name, cur.targetDriveParent)
+				if err != nil {
+					continue
+				}
+				dbFolder, err := h.Store.CreateFolderRecord(ctx, user.ID, cur.targetDBParent, newDriveFolderID, item.Name)
+				if err != nil {
+					continue
+				}
+				queue = append(queue, folderNode{
+					sourceFolderID:    item.ID,
+					targetDBParent:    &dbFolder.ID,
+					targetDriveParent: newDriveFolderID,
+				})
+			} else if !strings.HasPrefix(item.MimeType, "application/vnd.google-apps.") {
+				filesToCopy = append(filesToCopy, plannedFile{
+					item:              item,
+					targetDBParent:    cur.targetDBParent,
+					targetDriveParent: cur.targetDriveParent,
+				})
+				totalBytes += item.Size
+			}
+		}
+	}
+
+	if user.StorageUsedBytes+totalBytes > user.StorageQuotaBytes {
+		msg := "insufficient storage quota for selected files"
+		_ = h.Store.FinishMigrationJob(ctx, jobID, "failed", nil, &msg)
+		return
+	}
+
+	_ = h.Store.UpdateMigrationJobTotals(ctx, jobID, "running", len(filesToCopy), totalBytes)
+
+	// 2. Server-to-server copy loop.
+	for _, pf := range filesToCopy {
+		permID, permErr := h.grantTempReader(ctx, sess.AccessToken, pf.item.ID)
+		if permErr != nil {
+			// Skip files blocked by Workspace external sharing policy.
+			continue
+		}
+
+		newDriveID, copyErr := h.Drive.CopyFile(ctx, pf.item.ID, pf.item.Name, pf.targetDriveParent)
+		_ = h.revokeTempReader(ctx, sess.AccessToken, pf.item.ID, permID)
+
+		if copyErr != nil {
+			if strings.Contains(copyErr.Error(), "userRateLimitExceeded") {
+				cursor := pf.item.ID
+				msg := "paused due to Google 750GB/day rate limit"
+				_ = h.Store.FinishMigrationJob(ctx, jobID, "paused_rate_limit", &cursor, &msg)
+				return
+			}
+			continue
+		}
+
+		_, err := h.Store.InsertFileAndIncrementUsage(ctx, db.FileRecord{
+			UserID:         user.ID,
+			ParentFolderID: pf.targetDBParent,
+			DriveFileID:    newDriveID,
+			Name:           pf.item.Name,
+			MimeType:       pf.item.MimeType,
+			SizeBytes:      pf.item.Size,
+			IsPhoto:        strings.HasPrefix(pf.item.MimeType, "image/"),
+		})
+		if err == nil {
+			_ = h.Store.IncrementMigrationProgress(ctx, jobID, pf.item.Size)
+		}
+	}
+
+	_ = h.Store.FinishMigrationJob(ctx, jobID, "completed", nil, nil)
+}
+
+func (h *MigrateHandler) grantTempReader(ctx context.Context, accessToken, fileID string) (string, error) {
+	body, _ := json.Marshal(map[string]any{
+		"role":         "reader",
+		"type":         "user",
+		"emailAddress": h.AdminGoogleEmail,
+	})
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s/permissions?sendNotificationEmail=false", url.PathEscape(fileID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Content-Type", "application/json")
+
+	res, err := h.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
+		return "", fmt.Errorf("permission grant failed (%d)", res.StatusCode)
+	}
+	var perm struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&perm); err != nil {
+		return "", err
+	}
+	return perm.ID, nil
+}
+
+func (h *MigrateHandler) revokeTempReader(ctx context.Context, accessToken, fileID, permID string) error {
+	if permID == "" {
+		return nil
+	}
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s/permissions/%s", url.PathEscape(fileID), url.PathEscape(permID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	res, err := h.client.Do(req)
+	if err != nil {
+		return err
+	}
+	res.Body.Close()
+	return nil
+}
+
+// ListJobs returns recent migration jobs for the authenticated user.
+func (h *MigrateHandler) ListJobs(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	jobs, err := h.Store.ListMigrationJobs(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list migration jobs")
+		return
+	}
+	if jobs == nil {
+		jobs = []db.MigrationJob{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+}
+
+// StreamStatus streams live SSE progress for a migration job.
+func (h *MigrateHandler) StreamStatus(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	jobID := chi.URLParam(r, "job_id")
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	for {
+		job, err := h.Store.GetMigrationJob(r.Context(), jobID, uid)
+		if err != nil {
+			_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", strconv.Quote("job not found"))
+			flusher.Flush()
+			return
+		}
+
+		payload, _ := json.Marshal(job)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+		flusher.Flush()
+
+		if job.Status == "completed" || job.Status == "failed" || job.Status == "paused_rate_limit" {
+			return
+		}
+
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
+}
