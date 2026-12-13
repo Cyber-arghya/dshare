@@ -1,28 +1,29 @@
--- 5TB Private Cloud - Supabase PostgreSQL Schema
--- Run this script in the Supabase SQL Editor.
+-- Dshare Private Cloud - PostgreSQL Schema
+-- Automatically executed on first container boot via docker-entrypoint-initdb.d
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
--- Clean teardown for fresh deployments (comment out in production updates)
--- DROP TABLE IF EXISTS migration_jobs CASCADE;
--- DROP TABLE IF EXISTS shared_links CASCADE;
--- DROP TABLE IF EXISTS files CASCADE;
--- DROP TABLE IF EXISTS invites CASCADE;
--- DROP TABLE IF EXISTS users CASCADE;
+-- 1. SYSTEM SETTINGS TABLE (Optional UI-configured Drive credentials)
+CREATE TABLE IF NOT EXISTS system_settings (
+    key VARCHAR(128) PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
 
--- 1. USERS TABLE
+-- 2. USERS TABLE
 CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     email VARCHAR(255) UNIQUE NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
     role VARCHAR(50) NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
     drive_root_folder_id VARCHAR(255) NOT NULL,
     storage_quota_bytes BIGINT NOT NULL DEFAULT 536870912000, -- Default 500GB
     storage_used_bytes BIGINT NOT NULL DEFAULT 0 CHECK (storage_used_bytes >= 0),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
--- 2. INVITES TABLE
+-- 3. INVITES TABLE
 CREATE TABLE IF NOT EXISTS invites (
     code VARCHAR(64) PRIMARY KEY,
     assigned_quota_bytes BIGINT NOT NULL DEFAULT 536870912000,
@@ -31,7 +32,7 @@ CREATE TABLE IF NOT EXISTS invites (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
--- 3. FILES TABLE (Files & Folders)
+-- 4. FILES TABLE (Files & Folders)
 CREATE TABLE IF NOT EXISTS files (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -47,7 +48,7 @@ CREATE TABLE IF NOT EXISTS files (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
--- 4. SHARED LINKS TABLE
+-- 5. SHARED LINKS TABLE
 CREATE TABLE IF NOT EXISTS shared_links (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     file_id UUID NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -58,7 +59,7 @@ CREATE TABLE IF NOT EXISTS shared_links (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
--- 5. MIGRATION JOBS TABLE
+-- 6. MIGRATION JOBS TABLE
 CREATE TABLE IF NOT EXISTS migration_jobs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,

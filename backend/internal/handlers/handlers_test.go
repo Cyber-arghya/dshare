@@ -23,6 +23,7 @@ type mockStore struct {
 	files       map[string]*db.FileRecord
 	shares      map[string]*db.ShareLinkWithFile
 	folderDrive map[string]string
+	settings    map[string]string
 }
 
 func newMockStore() *mockStore {
@@ -31,7 +32,60 @@ func newMockStore() *mockStore {
 		files:       make(map[string]*db.FileRecord),
 		shares:      make(map[string]*db.ShareLinkWithFile),
 		folderDrive: make(map[string]string),
+		settings:    make(map[string]string),
 	}
+}
+
+func (m *mockStore) GetSetting(ctx context.Context, key string) (string, error) {
+	v, ok := m.settings[key]
+	if !ok {
+		return "", db.ErrNotFound
+	}
+	return v, nil
+}
+func (m *mockStore) SetSetting(ctx context.Context, key, value string) error {
+	m.settings[key] = value
+	return nil
+}
+func (m *mockStore) ListInvites(ctx context.Context) ([]db.InviteRecord, error) {
+	return nil, nil
+}
+func (m *mockStore) DeleteInvite(ctx context.Context, code string) error {
+	return nil
+}
+func (m *mockStore) ListUsers(ctx context.Context) ([]db.User, error) {
+	var out []db.User
+	for _, u := range m.users {
+		out = append(out, *u)
+	}
+	return out, nil
+}
+func (m *mockStore) UpdateUserQuota(ctx context.Context, userID string, quotaBytes int64) error {
+	u, ok := m.users[userID]
+	if !ok {
+		return db.ErrNotFound
+	}
+	u.StorageQuotaBytes = quotaBytes
+	return nil
+}
+func (m *mockStore) SetUserActive(ctx context.Context, userID string, isActive bool) error {
+	u, ok := m.users[userID]
+	if !ok {
+		return db.ErrNotFound
+	}
+	u.IsActive = isActive
+	return nil
+}
+func (m *mockStore) DeleteUser(ctx context.Context, userID string) (string, error) {
+	u, ok := m.users[userID]
+	if !ok {
+		return "", db.ErrNotFound
+	}
+	delete(m.users, userID)
+	return u.DriveRootFolderID, nil
+}
+func (m *mockStore) GetSystemStats(ctx context.Context) (*db.SystemStats, error) {
+	return &db.SystemStats{TotalUsers: int64(len(m.users))}, nil
 }
 
 func (m *mockStore) CreateInvite(ctx context.Context, code string, quotaBytes int64) error {
@@ -113,6 +167,15 @@ type mockDrive struct {
 	lastOrigin string
 	meta       *gdrive.DriveFileMetadata
 	deleted    []string
+}
+
+func (m *mockDrive) IsConfigured() bool                                    { return true }
+func (m *mockDrive) Configure(clientID, clientSecret, refreshToken string) {}
+func (m *mockDrive) ExchangeAuthCode(ctx context.Context, clientID, clientSecret, code, redirectURI string) (string, error) {
+	return "mock-refresh", nil
+}
+func (m *mockDrive) FindOrCreateRootFolder(ctx context.Context, name string) (string, error) {
+	return "mock-root", nil
 }
 
 func (m *mockDrive) CreateFolder(ctx context.Context, name, parentID string) (string, error) {
@@ -270,4 +333,36 @@ func TestShareLinkPasswordAndExpiry(t *testing.T) {
 		t.Fatalf("expected 410 Gone for expired link, got %d", w.Code)
 	}
 	_ = json.NewDecoder
+}
+
+func TestAdminUserManagementAndSelfProtection(t *testing.T) {
+	store := newMockStore()
+	store.users["admin-1"] = &db.User{ID: "admin-1", Email: "admin@test.local", Role: "admin", IsActive: true}
+	store.users["user-1"] = &db.User{ID: "user-1", Email: "u1@test.local", Role: "user", IsActive: true, StorageQuotaBytes: 100}
+
+	h := &AdminHandler{Store: store, Drive: &mockDrive{}}
+	r := chi.NewRouter()
+	r.Patch("/admin/users/{id}", h.UpdateUser)
+	r.Delete("/admin/users/{id}", h.DeleteUser)
+
+	// Admin cannot suspend themselves
+	req := httptest.NewRequest(http.MethodPatch, "/admin/users/admin-1", bytes.NewBufferString(`{"is_active":false}`))
+	req = withAuthUser(req, "admin-1")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when suspending self, got %d", w.Code)
+	}
+
+	// Admin can update user quota and suspend user
+	req = httptest.NewRequest(http.MethodPatch, "/admin/users/user-1", bytes.NewBufferString(`{"storage_quota_bytes":500,"is_active":false}`))
+	req = withAuthUser(req, "admin-1")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating user, got %d: %s", w.Code, w.Body.String())
+	}
+	if store.users["user-1"].StorageQuotaBytes != 500 || store.users["user-1"].IsActive {
+		t.Fatalf("expected user-1 updated, got %+v", store.users["user-1"])
+	}
 }

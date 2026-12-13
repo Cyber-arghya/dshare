@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: dshare-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dshare
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: dshare
+    volumes:
+      - dshare_pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dshare -d dshare"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    image: ghcr.io/cyber-arghya/dshare-backend:latest
+    container_name: dshare-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql://dshare:${POSTGRES_PASSWORD}@postgres:5432/dshare?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (min 32 chars) in .env}
+      JWT_EXPIRATION_HOURS: ${JWT_EXPIRATION_HOURS:-720}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REFRESH_TOKEN: ${GOOGLE_REFRESH_TOKEN:-}
+      MASTER_DRIVE_FOLDER_ID: ${MASTER_DRIVE_FOLDER_ID:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  web:
+    image: ghcr.io/cyber-arghya/dshare-web:latest
+    container_name: dshare-web
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  dshare_pgdata:

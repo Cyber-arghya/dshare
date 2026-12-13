@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"net/http"
@@ -41,6 +42,13 @@ type registerRequest struct {
 type loginRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+}
+
+func (h *AuthHandler) resolveMasterFolderID(ctx context.Context) (string, error) {
+	if h.MasterDriveFolderID != "" {
+		return h.MasterDriveFolderID, nil
+	}
+	return h.Store.GetSetting(ctx, "master_drive_folder_id")
 }
 
 // BootstrapAdmin creates the initial admin user when no users exist in the database.
@@ -87,7 +95,13 @@ func (h *AuthHandler) BootstrapAdmin(w http.ResponseWriter, r *http.Request) {
 		quota = 1099511627776 // 1TB default for admin
 	}
 
-	folderID, err := h.Drive.CreateFolder(r.Context(), "Admin_"+email, h.MasterDriveFolderID)
+	masterID, err := h.resolveMasterFolderID(r.Context())
+	if err != nil || masterID == "" {
+		writeError(w, http.StatusPreconditionFailed, "google drive master folder is not configured")
+		return
+	}
+
+	folderID, err := h.Drive.CreateFolder(r.Context(), "Admin_"+email, masterID)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "failed to create drive root folder")
 		return
@@ -161,8 +175,14 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	masterID, err := h.resolveMasterFolderID(r.Context())
+	if err != nil || masterID == "" {
+		writeError(w, http.StatusPreconditionFailed, "google drive master folder is not configured")
+		return
+	}
+
 	// Provision isolated folder in Google Drive before committing DB transaction.
-	folderID, err := h.Drive.CreateFolder(r.Context(), "User_"+email, h.MasterDriveFolderID)
+	folderID, err := h.Drive.CreateFolder(r.Context(), "User_"+email, masterID)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "failed to provision storage folder")
 		return
@@ -211,6 +231,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid email or password")
 		return
 	}
+	if !user.IsActive {
+		writeError(w, http.StatusForbidden, "account is suspended")
+		return
+	}
 
 	token, err := security.IssueJWT(user.ID, user.Role, h.JWTSecret, h.JWTExpiry)
 	if err != nil {
@@ -231,6 +255,10 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	user, err := h.Store.GetUserByID(r.Context(), uid)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if !user.IsActive {
+		writeError(w, http.StatusForbidden, "account is suspended")
 		return
 	}
 	writeJSON(w, http.StatusOK, user)

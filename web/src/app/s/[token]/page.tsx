@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { Download, File as FileIcon, Lock } from "lucide-react";
-import { API_BASE, formatBytes } from "@/lib/api";
+import { API_BASE, ensureApiBase, formatBytes } from "@/lib/api";
 
 interface ShareMeta {
   file_name: string;
@@ -25,7 +25,8 @@ export default function ShareDownloadPage() {
 
   useEffect(() => {
     if (!token) return;
-    fetch(`${API_BASE}/s/${token}`)
+    ensureApiBase()
+      .then((base) => fetch(`${base}/s/${token}`))
       .then(async (res) => {
         if (!res.ok) {
           const body = await res.json().catch(() => ({ error: "Unavailable" }));

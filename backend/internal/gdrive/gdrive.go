@@ -25,6 +25,10 @@ type DriveFileMetadata struct {
 
 // DriveClient defines the Google Drive operations required by the backend.
 type DriveClient interface {
+	IsConfigured() bool
+	Configure(clientID, clientSecret, refreshToken string)
+	ExchangeAuthCode(ctx context.Context, clientID, clientSecret, code, redirectURI string) (string, error)
+	FindOrCreateRootFolder(ctx context.Context, name string) (string, error)
 	CreateFolder(ctx context.Context, name, parentID string) (string, error)
 	InitResumableUpload(ctx context.Context, name, mimeType string, sizeBytes int64, parentID, origin string) (string, error)
 	GetFileMetadata(ctx context.Context, driveFileID string) (*DriveFileMetadata, error)
@@ -52,6 +56,127 @@ func NewGoogleDriveManager(clientID, clientSecret, refreshToken string) *GoogleD
 		refreshToken: refreshToken,
 		httpClient:   &http.Client{Timeout: 30 * time.Second},
 	}
+}
+
+// IsConfigured reports whether OAuth2 credentials are present.
+func (g *GoogleDriveManager) IsConfigured() bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.clientID != "" && g.clientSecret != "" && g.refreshToken != ""
+}
+
+// Configure updates OAuth2 credentials at runtime and clears any cached token.
+func (g *GoogleDriveManager) Configure(clientID, clientSecret, refreshToken string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.clientID = strings.TrimSpace(clientID)
+	g.clientSecret = strings.TrimSpace(clientSecret)
+	g.refreshToken = strings.TrimSpace(refreshToken)
+	g.accessToken = ""
+	g.expiresAt = time.Time{}
+}
+
+// ExchangeAuthCode exchanges a one-time OAuth2 authorization code for a refresh token.
+func (g *GoogleDriveManager) ExchangeAuthCode(ctx context.Context, clientID, clientSecret, code, redirectURI string) (string, error) {
+	form := url.Values{}
+	form.Set("code", strings.TrimSpace(code))
+	form.Set("client_id", strings.TrimSpace(clientID))
+	form.Set("client_secret", strings.TrimSpace(clientSecret))
+	form.Set("redirect_uri", strings.TrimSpace(redirectURI))
+	form.Set("grant_type", "authorization_code")
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	res, err := g.httpClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("exchange code request: %w", err)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
+		return "", fmt.Errorf("google token exchange error (%d): %s", res.StatusCode, string(body))
+	}
+
+	var payload struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&payload); err != nil {
+		return "", err
+	}
+	if payload.RefreshToken == "" {
+		return "", fmt.Errorf("no refresh_token returned by google (ensure prompt=consent & access_type=offline)")
+	}
+	return payload.RefreshToken, nil
+}
+
+// FindOrCreateRootFolder finds an existing top-level folder by name or creates it.
+func (g *GoogleDriveManager) FindOrCreateRootFolder(ctx context.Context, name string) (string, error) {
+	token, err := g.getAccessToken(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	q := fmt.Sprintf("name='%s' and mimeType='application/vnd.google-apps.folder' and trashed=false", strings.ReplaceAll(name, "'", "\\'"))
+	endpoint := "https://www.googleapis.com/drive/v3/files?q=" + url.QueryEscape(q) + "&fields=files(id,name)"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	res, err := g.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode == http.StatusOK {
+		var list struct {
+			Files []struct {
+				ID string `json:"id"`
+			} `json:"files"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&list); err == nil && len(list.Files) > 0 {
+			return list.Files[0].ID, nil
+		}
+	}
+
+	bodyBytes, err := json.Marshal(map[string]any{
+		"name":     name,
+		"mimeType": "application/vnd.google-apps.folder",
+	})
+	if err != nil {
+		return "", err
+	}
+	createReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.googleapis.com/drive/v3/files", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", err
+	}
+	createReq.Header.Set("Authorization", "Bearer "+token)
+	createReq.Header.Set("Content-Type", "application/json")
+
+	createRes, err := g.httpClient.Do(createReq)
+	if err != nil {
+		return "", err
+	}
+	defer createRes.Body.Close()
+
+	if createRes.StatusCode != http.StatusOK && createRes.StatusCode != http.StatusCreated {
+		errBody, _ := io.ReadAll(io.LimitReader(createRes.Body, 2048))
+		return "", fmt.Errorf("create root folder failed (%d): %s", createRes.StatusCode, string(errBody))
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(createRes.Body).Decode(&created); err != nil {
+		return "", err
+	}
+	return created.ID, nil
 }
 
 func (g *GoogleDriveManager) getAccessToken(ctx context.Context) (string, error) {

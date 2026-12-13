@@ -35,6 +35,28 @@ func main() {
 	defer store.Close()
 
 	driveClient := gdrive.NewGoogleDriveManager(cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.GoogleRefreshToken)
+	if !driveClient.IsConfigured() {
+		cid, err1 := store.GetSetting(ctx, "google_client_id")
+		csec, err2 := store.GetSetting(ctx, "google_client_secret")
+		rtok, err3 := store.GetSetting(ctx, "google_refresh_token")
+		if err1 == nil && err2 == nil && err3 == nil {
+			driveClient.Configure(cid, csec, rtok)
+		}
+	}
+	if cfg.MasterDriveFolderID != "" {
+		_ = store.SetSetting(ctx, "master_drive_folder_id", cfg.MasterDriveFolderID)
+	}
+
+	setupHandler := &handlers.SetupHandler{
+		Store:     store,
+		Drive:     driveClient,
+		JWTSecret: cfg.JWTSecret,
+		JWTExpiry: time.Duration(cfg.JWTExpirationHours) * time.Hour,
+	}
+	adminHandler := &handlers.AdminHandler{
+		Store: store,
+		Drive: driveClient,
+	}
 
 	authHandler := &handlers.AuthHandler{
 		Store:               store,
@@ -64,7 +86,11 @@ func main() {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 
-	// Public auth & share endpoints
+	// Public setup, auth & share endpoints
+	r.Get("/setup/status", setupHandler.GetStatus)
+	r.Post("/setup/google-auth-url", setupHandler.GoogleAuthURL)
+	r.Post("/setup/complete", setupHandler.CompleteSetup)
+
 	r.Post("/auth/bootstrap-admin", authHandler.BootstrapAdmin)
 	r.Post("/auth/register", authHandler.Register)
 	r.Post("/auth/login", authHandler.Login)
@@ -90,7 +116,13 @@ func main() {
 		// Admin-only routes
 		r.Group(func(r chi.Router) {
 			r.Use(handlers.RequireAdmin)
+			r.Get("/admin/stats", adminHandler.GetStats)
+			r.Get("/admin/users", adminHandler.ListUsers)
+			r.Patch("/admin/users/{id}", adminHandler.UpdateUser)
+			r.Delete("/admin/users/{id}", adminHandler.DeleteUser)
+			r.Get("/admin/invites", adminHandler.ListInvites)
 			r.Post("/admin/invites", authHandler.CreateInvite)
+			r.Delete("/admin/invites/{code}", adminHandler.RevokeInvite)
 		})
 	})
 

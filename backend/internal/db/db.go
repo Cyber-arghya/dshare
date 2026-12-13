@@ -22,10 +22,31 @@ type User struct {
 	Email             string    `json:"email"`
 	PasswordHash      string    `json:"-"`
 	Role              string    `json:"role"`
+	IsActive          bool      `json:"is_active"`
 	DriveRootFolderID string    `json:"drive_root_folder_id"`
 	StorageQuotaBytes int64     `json:"storage_quota_bytes"`
 	StorageUsedBytes  int64     `json:"storage_used_bytes"`
 	CreatedAt         time.Time `json:"created_at"`
+}
+
+// InviteRecord represents an invite code and its usage metadata.
+type InviteRecord struct {
+	Code               string    `json:"code"`
+	AssignedQuotaBytes int64     `json:"assigned_quota_bytes"`
+	IsUsed             bool      `json:"is_used"`
+	UsedBy             *string   `json:"used_by,omitempty"`
+	UsedByEmail        *string   `json:"used_by_email,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
+// SystemStats summarizes storage and tenant counts for the admin console.
+type SystemStats struct {
+	TotalUsers       int64 `json:"total_users"`
+	ActiveUsers      int64 `json:"active_users"`
+	TotalFiles       int64 `json:"total_files"`
+	TotalUsedBytes   int64 `json:"total_used_bytes"`
+	TotalQuotaBytes  int64 `json:"total_quota_bytes"`
+	ActiveShareLinks int64 `json:"active_share_links"`
 }
 
 // FileRecord represents a file or folder owned by a user.
@@ -66,12 +87,21 @@ type ShareLinkWithFile struct {
 
 // Store defines the persistence operations required by HTTP handlers.
 type Store interface {
+	GetSetting(ctx context.Context, key string) (string, error)
+	SetSetting(ctx context.Context, key, value string) error
 	CreateInvite(ctx context.Context, code string, quotaBytes int64) error
+	ListInvites(ctx context.Context) ([]InviteRecord, error)
+	DeleteInvite(ctx context.Context, code string) error
 	RegisterWithInvite(ctx context.Context, email, passwordHash, inviteCode, driveRootFolderID string) (*User, error)
 	CountUsers(ctx context.Context) (int64, error)
 	CreateAdminUser(ctx context.Context, email, passwordHash, driveRootFolderID string, quotaBytes int64) (*User, error)
 	GetUserByEmail(ctx context.Context, email string) (*User, error)
 	GetUserByID(ctx context.Context, userID string) (*User, error)
+	ListUsers(ctx context.Context) ([]User, error)
+	UpdateUserQuota(ctx context.Context, userID string, quotaBytes int64) error
+	SetUserActive(ctx context.Context, userID string, isActive bool) error
+	DeleteUser(ctx context.Context, userID string) (string, error)
+	GetSystemStats(ctx context.Context) (*SystemStats, error)
 	ListFiles(ctx context.Context, userID string, parentFolderID *string) ([]FileRecord, error)
 	GetFileByID(ctx context.Context, fileID, userID string) (*FileRecord, error)
 	GetFolderDriveID(ctx context.Context, folderID, userID string) (string, error)
@@ -133,9 +163,9 @@ func (s *PgStore) CreateAdminUser(ctx context.Context, email, passwordHash, driv
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO users (email, password_hash, role, drive_root_folder_id, storage_quota_bytes)
 		 VALUES ($1, $2, 'admin', $3, $4)
-		 RETURNING id, email, password_hash, role, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at`,
+		 RETURNING id, email, password_hash, role, is_active, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at`,
 		email, passwordHash, driveRootFolderID, quotaBytes,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -175,9 +205,9 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 	err = tx.QueryRow(ctx,
 		`INSERT INTO users (email, password_hash, role, drive_root_folder_id, storage_quota_bytes)
 		 VALUES ($1, $2, 'user', $3, $4)
-		 RETURNING id, email, password_hash, role, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at`,
+		 RETURNING id, email, password_hash, role, is_active, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at`,
 		email, passwordHash, driveRootFolderID, quotaBytes,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -199,10 +229,10 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 func (s *PgStore) GetUserByEmail(ctx context.Context, email string) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, email, password_hash, role, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
+		`SELECT id, email, password_hash, role, is_active, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
 		 FROM users WHERE email = $1`,
 		email,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -215,10 +245,10 @@ func (s *PgStore) GetUserByEmail(ctx context.Context, email string) (*User, erro
 func (s *PgStore) GetUserByID(ctx context.Context, userID string) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, email, password_hash, role, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
+		`SELECT id, email, password_hash, role, is_active, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
 		 FROM users WHERE id = $1`,
 		userID,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -226,6 +256,127 @@ func (s *PgStore) GetUserByID(ctx context.Context, userID string) (*User, error)
 		return nil, err
 	}
 	return &u, nil
+}
+
+func (s *PgStore) GetSetting(ctx context.Context, key string) (string, error) {
+	var val string
+	err := s.pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = $1`, key).Scan(&val)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return val, err
+}
+
+func (s *PgStore) SetSetting(ctx context.Context, key, value string) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO system_settings (key, value, updated_at) VALUES ($1, $2, TIMEZONE('utc', NOW()))
+		 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = TIMEZONE('utc', NOW())`,
+		key, value,
+	)
+	return err
+}
+
+func (s *PgStore) ListUsers(ctx context.Context) ([]User, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, email, password_hash, role, is_active, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
+		 FROM users ORDER BY created_at ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var users []User
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		users = append(users, u)
+	}
+	return users, rows.Err()
+}
+
+func (s *PgStore) UpdateUserQuota(ctx context.Context, userID string, quotaBytes int64) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE users SET storage_quota_bytes = $1 WHERE id = $2`, quotaBytes, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) SetUserActive(ctx context.Context, userID string, isActive bool) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE users SET is_active = $1 WHERE id = $2`, isActive, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) DeleteUser(ctx context.Context, userID string) (string, error) {
+	var driveFolderID string
+	err := s.pool.QueryRow(ctx, `DELETE FROM users WHERE id = $1 RETURNING drive_root_folder_id`, userID).Scan(&driveFolderID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return driveFolderID, err
+}
+
+func (s *PgStore) ListInvites(ctx context.Context) ([]InviteRecord, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT i.code, i.assigned_quota_bytes, i.is_used, i.used_by, u.email, i.created_at
+		 FROM invites i
+		 LEFT JOIN users u ON u.id = i.used_by
+		 ORDER BY i.created_at DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var invites []InviteRecord
+	for rows.Next() {
+		var inv InviteRecord
+		if err := rows.Scan(&inv.Code, &inv.AssignedQuotaBytes, &inv.IsUsed, &inv.UsedBy, &inv.UsedByEmail, &inv.CreatedAt); err != nil {
+			return nil, err
+		}
+		invites = append(invites, inv)
+	}
+	return invites, rows.Err()
+}
+
+func (s *PgStore) DeleteInvite(ctx context.Context, code string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM invites WHERE code = $1 AND is_used = FALSE`, code)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) GetSystemStats(ctx context.Context) (*SystemStats, error) {
+	var stats SystemStats
+	err := s.pool.QueryRow(ctx,
+		`SELECT
+			(SELECT COUNT(*) FROM users),
+			(SELECT COUNT(*) FROM users WHERE is_active = TRUE),
+			(SELECT COUNT(*) FROM files WHERE is_folder = FALSE),
+			COALESCE((SELECT SUM(storage_used_bytes) FROM users), 0),
+			COALESCE((SELECT SUM(storage_quota_bytes) FROM users), 0),
+			(SELECT COUNT(*) FROM shared_links WHERE expires_at IS NULL OR expires_at > TIMEZONE('utc', NOW()))`,
+	).Scan(&stats.TotalUsers, &stats.ActiveUsers, &stats.TotalFiles, &stats.TotalUsedBytes, &stats.TotalQuotaBytes, &stats.ActiveShareLinks)
+	if err != nil {
+		return nil, err
+	}
+	return &stats, nil
 }
 
 func (s *PgStore) ListFiles(ctx context.Context, userID string, parentFolderID *string) ([]FileRecord, error) {

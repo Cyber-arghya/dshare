@@ -1,5 +1,24 @@
-export const API_BASE =
+export let API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8080";
+
+let configLoaded = false;
+
+export async function ensureApiBase(): Promise<string> {
+  if (configLoaded || typeof window === "undefined") return API_BASE;
+  configLoaded = true;
+  try {
+    const res = await fetch("/api/config", { cache: "no-store" });
+    if (res.ok) {
+      const data = (await res.json()) as { apiUrl?: string };
+      if (data.apiUrl) {
+        API_BASE = data.apiUrl.replace(/\/$/, "");
+      }
+    }
+  } catch {
+    // Fallback to build-time default
+  }
+  return API_BASE;
+}
 
 export interface User {
   id: string;
@@ -37,6 +56,7 @@ export async function apiFetch<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
+  await ensureApiBase();
   const token = getToken();
   const headers = new Headers(options.headers);
   if (!headers.has("Content-Type") && options.body) {
