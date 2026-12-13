@@ -5,7 +5,10 @@ import {
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
+  Copy,
   Download,
+  Eye,
   File as FileIcon,
   FileArchive,
   FileAudio,
@@ -19,6 +22,7 @@ import {
   List,
   MoreVertical,
   Pencil,
+  Scissors,
   Search,
   Share2,
   Square,
@@ -27,7 +31,7 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import { apiFetch, FileItem, formatBytes } from "@/lib/api";
+import { API_BASE, apiFetch, FileItem, formatBytes, getToken } from "@/lib/api";
 import { uploadFileDirect } from "@/lib/uploader";
 
 export interface Crumb {
@@ -56,6 +60,7 @@ interface FileManagerProps {
   onOpenFolder: (folder: FileItem) => void;
   onCrumbClick: (index: number) => void;
   onCreateFolder: (name: string) => Promise<void>;
+  onPreview: (item: FileItem) => void;
   onDownload: (item: FileItem) => Promise<void>;
   onShare: (item: FileItem) => void;
   onRename: (item: FileItem, newName: string) => Promise<void>;
@@ -86,12 +91,56 @@ function renderItemIcon(item: FileItem, large: boolean) {
   return <FileIcon className={`${cls} text-slate-300`} />;
 }
 
+function FileThumbnail({ item }: { item: FileItem }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const m = item.mime_type.toLowerCase();
+  const supportsThumb = !item.is_folder && (m.startsWith("image/") || m.startsWith("video/"));
+
+  useEffect(() => {
+    if (!supportsThumb) return;
+    let objectUrl: string | null = null;
+    let cancelled = false;
+    const token = getToken();
+    if (!token) return;
+
+    fetch(`${API_BASE}/files/${item.id}/thumbnail`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (!blob || cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [item.id, supportsThumb]);
+
+  if (src) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={src}
+        alt={item.name}
+        loading="lazy"
+        className="h-12 w-12 rounded-lg object-cover"
+      />
+    );
+  }
+  return renderItemIcon(item, true);
+}
+
 export function FileManager({
   files,
   crumbs,
   onOpenFolder,
   onCrumbClick,
   onCreateFolder,
+  onPreview,
   onDownload,
   onShare,
   onRename,
@@ -103,6 +152,7 @@ export function FileManager({
 }: FileManagerProps) {
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [search, setSearch] = useState("");
+  const [globalResults, setGlobalResults] = useState<FileItem[] | null>(null);
   const [onlyStarred, setOnlyStarred] = useState(false);
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
@@ -110,6 +160,10 @@ export function FileManager({
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [clipboard, setClipboard] = useState<{
+    mode: "cut" | "copy";
+    items: FileItem[];
+  } | null>(null);
   const [renameTarget, setRenameTarget] = useState<FileItem | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -120,6 +174,88 @@ export function FileManager({
   useEffect(() => {
     setSelectedIds(new Set());
   }, [currentFolder.id]);
+
+  const pasteClipboardTo = async (targetFolderId: string | null) => {
+    if (!clipboard || clipboard.items.length === 0) return;
+    const { mode, items } = clipboard;
+    if (mode === "cut") {
+      setClipboard(null);
+      await handleMoveItems(
+        items.map((i) => i.id),
+        targetFolderId
+      );
+      return;
+    }
+
+    const fileItems = items.filter((i) => !i.is_folder);
+    await Promise.all(
+      fileItems.map((i) =>
+        apiFetch(`/files/${i.id}/copy`, {
+          method: "POST",
+          body: JSON.stringify({ parent_folder_id: targetFolderId }),
+        })
+      )
+    );
+    await onRefresh();
+  };
+
+  // Support Ctrl+X (cut), Ctrl+C (copy), and Ctrl+V (paste OS files or internal clipboard)
+  useEffect(() => {
+    const isTypingTarget = (el: EventTarget | null) => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || el.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return;
+      if ((e.ctrlKey || e.metaKey) && selectedIds.size > 0) {
+        const key = e.key.toLowerCase();
+        if (key === "x") {
+          e.preventDefault();
+          const items = files.filter((f) => selectedIds.has(f.id));
+          if (items.length > 0) setClipboard({ mode: "cut", items });
+        } else if (key === "c") {
+          const items = files.filter((f) => selectedIds.has(f.id) && !f.is_folder);
+          if (items.length > 0) {
+            e.preventDefault();
+            setClipboard({ mode: "copy", items });
+          }
+        }
+      }
+    };
+
+    const onPaste = (e: ClipboardEvent) => {
+      if (isTypingTarget(e.target)) return;
+
+      const dtFiles = e.clipboardData?.files;
+      if (dtFiles && dtFiles.length > 0) {
+        e.preventDefault();
+        const normalized = Array.from(dtFiles).map((f) => {
+          if (f.name === "image.png" || !f.name) {
+            const ext = f.type.split("/")[1] || "png";
+            const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+            return new File([f], `pasted-${stamp}.${ext}`, { type: f.type });
+          }
+          return f;
+        });
+        void queueUploads(normalized, currentFolder.id, currentFolder.name);
+        return;
+      }
+
+      if (clipboard && clipboard.items.length > 0) {
+        e.preventDefault();
+        void pasteClipboardTo(currentFolder.id);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("paste", onPaste);
+    };
+  });
 
   useEffect(() => {
     if (!menu) return;
@@ -143,14 +279,28 @@ export function FileManager({
     setMenu({ item, x: Math.max(8, x), y: Math.max(8, y) });
   };
 
+  // Global vault search when query is non-empty
+  useEffect(() => {
+    const q = search.trim();
+    if (!q) {
+      setGlobalResults(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      apiFetch<{ files: FileItem[] }>(`/files/search?q=${encodeURIComponent(q)}`)
+        .then((res) => setGlobalResults(res.files))
+        .catch(() => setGlobalResults(null));
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const filteredFiles = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return files.filter((f) => {
+    const source = globalResults ?? files;
+    return source.filter((f) => {
       if (onlyStarred && !f.is_starred) return false;
-      if (q && !f.name.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [files, search, onlyStarred]);
+  }, [files, globalResults, onlyStarred]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -561,6 +711,31 @@ export function FileManager({
         </div>
       )}
 
+      {/* Clipboard Banner (Cut / Copy) */}
+      {clipboard && clipboard.items.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
+          <span>
+            {clipboard.items.length} item(s) {clipboard.mode === "cut" ? "cut" : "copied"}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void pasteClipboardTo(currentFolder.id)}
+              className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-500"
+            >
+              <ClipboardPaste className="h-3.5 w-3.5" /> Paste in {currentFolder.name}
+            </button>
+            <button
+              type="button"
+              onClick={() => setClipboard(null)}
+              className="text-amber-300 underline hover:text-amber-100"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Drop Hint Banner */}
       {dropTargetId === "canvas" && (
         <div className="border-b border-sky-500/30 bg-sky-500/10 px-4 py-2 text-center text-xs font-medium text-sky-300">
@@ -601,6 +776,7 @@ export function FileManager({
                   }}
                   onDoubleClick={() => {
                     if (item.is_folder) onOpenFolder(item);
+                    else onPreview(item);
                   }}
                   onDragOver={(e) => {
                     if (!item.is_folder) return;
@@ -672,10 +848,13 @@ export function FileManager({
                     type="button"
                     onClick={() => {
                       if (item.is_folder) onOpenFolder(item);
+                      else onPreview(item);
                     }}
                     className="flex w-full flex-col items-center pt-3 focus:outline-none"
                   >
-                    <div className="my-2">{renderItemIcon(item, true)}</div>
+                    <div className="my-2">
+                      <FileThumbnail item={item} />
+                    </div>
                     <p className="mt-1 w-full truncate text-xs font-medium text-slate-100">
                       {item.name}
                     </p>
@@ -752,9 +931,13 @@ export function FileManager({
                             {item.name}
                           </button>
                         ) : (
-                          <p className="truncate text-sm font-medium text-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => onPreview(item)}
+                            className="truncate text-left text-sm font-medium text-slate-100 hover:underline"
+                          >
                             {item.name}
-                          </p>
+                          </button>
                         )}
                         {item.is_starred && (
                           <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-400" />
@@ -813,6 +996,17 @@ export function FileManager({
                 type="button"
                 role="menuitem"
                 onClick={() => {
+                  onPreview(menu.item);
+                  setMenu(null);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+              >
+                <Eye className="h-4 w-4 text-sky-400" /> Preview
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
                   void onDownload(menu.item);
                   setMenu(null);
                 }}
@@ -850,6 +1044,44 @@ export function FileManager({
             />
             {menu.item.is_starred ? "Unstar" : "Add Star"}
           </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setClipboard({ mode: "cut", items: [menu.item] });
+              setMenu(null);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Scissors className="h-4 w-4 text-slate-300" /> Cut
+          </button>
+          {!menu.item.is_folder && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setClipboard({ mode: "copy", items: [menu.item] });
+                setMenu(null);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+            >
+              <Copy className="h-4 w-4 text-slate-300" /> Copy
+            </button>
+          )}
+          {menu.item.is_folder && clipboard && clipboard.items.length > 0 && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const targetId = menu.item.id;
+                setMenu(null);
+                void pasteClipboardTo(targetId);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-amber-300 hover:bg-slate-800"
+            >
+              <ClipboardPaste className="h-4 w-4" /> Paste Here
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"

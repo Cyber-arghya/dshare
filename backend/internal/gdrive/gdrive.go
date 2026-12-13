@@ -34,8 +34,10 @@ type DriveClient interface {
 	GetFileMetadata(ctx context.Context, driveFileID string) (*DriveFileMetadata, error)
 	MoveFile(ctx context.Context, driveFileID, oldParentID, newParentID string) error
 	RenameFile(ctx context.Context, driveFileID, newName string) error
+	CopyFile(ctx context.Context, driveFileID, newName, targetParentID string) (string, error)
 	DeleteFile(ctx context.Context, driveFileID string) error
 	OpenDownloadStream(ctx context.Context, driveFileID, rangeHeader string) (*http.Response, error)
+	OpenThumbnailStream(ctx context.Context, driveFileID string) (*http.Response, error)
 }
 
 // GoogleDriveManager manages OAuth2 access tokens and calls Google Drive API v3.
@@ -431,6 +433,49 @@ func (g *GoogleDriveManager) RenameFile(ctx context.Context, driveFileID, newNam
 	return nil
 }
 
+// CopyFile duplicates a file on Google Drive into targetParentID with newName and returns the new Drive file ID.
+func (g *GoogleDriveManager) CopyFile(ctx context.Context, driveFileID, newName, targetParentID string) (string, error) {
+	token, err := g.getAccessToken(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	bodyBytes, err := json.Marshal(map[string]any{
+		"name":    newName,
+		"parents": []string{targetParentID},
+	})
+	if err != nil {
+		return "", err
+	}
+
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s/copy", url.PathEscape(driveFileID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	res, err := g.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
+		errBody, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
+		return "", fmt.Errorf("copy file failed (%d): %s", res.StatusCode, string(errBody))
+	}
+
+	var copied struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&copied); err != nil {
+		return "", err
+	}
+	return copied.ID, nil
+}
+
 // DeleteFile permanently deletes a file or folder from Google Drive.
 func (g *GoogleDriveManager) DeleteFile(ctx context.Context, driveFileID string) error {
 	token, err := g.getAccessToken(ctx)
@@ -479,4 +524,46 @@ func (g *GoogleDriveManager) OpenDownloadStream(ctx context.Context, driveFileID
 	// Dedicated client without global timeout so large video/file streams don't get cut off.
 	streamClient := &http.Client{}
 	return streamClient.Do(req)
+}
+
+// OpenThumbnailStream fetches a file's thumbnail image from Google Drive if available.
+func (g *GoogleDriveManager) OpenThumbnailStream(ctx context.Context, driveFileID string) (*http.Response, error) {
+	token, err := g.getAccessToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s?fields=thumbnailLink", url.PathEscape(driveFileID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	res, err := g.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("thumbnail lookup failed (%d)", res.StatusCode)
+	}
+
+	var meta struct {
+		ThumbnailLink string `json:"thumbnailLink"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&meta); err != nil {
+		return nil, err
+	}
+	if meta.ThumbnailLink == "" {
+		return nil, fmt.Errorf("no thumbnail available")
+	}
+
+	thumbReq, err := http.NewRequestWithContext(ctx, http.MethodGet, meta.ThumbnailLink, nil)
+	if err != nil {
+		return nil, err
+	}
+	thumbReq.Header.Set("Authorization", "Bearer "+token)
+	return g.httpClient.Do(thumbReq)
 }

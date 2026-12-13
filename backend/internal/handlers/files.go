@@ -5,19 +5,23 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/dshare/private-cloud/internal/db"
 	"github.com/dshare/private-cloud/internal/gdrive"
+	"github.com/dshare/private-cloud/internal/security"
 )
 
 // FileHandler manages isolated user files, folders, uploads, and downloads.
 type FileHandler struct {
-	Store db.Store
-	Drive gdrive.DriveClient
+	Store     db.Store
+	Drive     gdrive.DriveClient
+	JWTSecret string
 }
 
 type createFolderRequest struct {
@@ -405,6 +409,102 @@ func (h *FileHandler) ToggleStar(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "is_starred": req.Starred})
 }
 
+// CopyFile duplicates an owned file into a target folder with automatic name-copy / name-copy-N deduplication.
+func (h *FileHandler) CopyFile(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	fileID := chi.URLParam(r, "id")
+
+	var req moveFileRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	user, err := h.Store.GetUserByID(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "user not found")
+		return
+	}
+
+	rec, err := h.Store.GetFileByID(r.Context(), fileID, uid)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "file not found")
+		return
+	}
+	if rec.IsFolder {
+		writeError(w, http.StatusBadRequest, "folder copying is not supported; use cut/move instead")
+		return
+	}
+	if user.StorageUsedBytes+rec.SizeBytes > user.StorageQuotaBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "storage quota exceeded")
+		return
+	}
+
+	var normalizedParent *string
+	if req.ParentFolderID != nil && strings.TrimSpace(*req.ParentFolderID) != "" {
+		p := strings.TrimSpace(*req.ParentFolderID)
+		normalizedParent = &p
+	}
+	targetDriveParent, err := h.resolveParentDriveFolder(r, user, normalizedParent)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "target folder not found")
+		return
+	}
+
+	existing, err := h.Store.ListFiles(r.Context(), uid, normalizedParent)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to inspect target folder")
+		return
+	}
+	uniqueName := makeCopyName(rec.Name, existing)
+
+	newDriveID, err := h.Drive.CopyFile(r.Context(), rec.DriveFileID, uniqueName, targetDriveParent)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "failed to copy file in drive")
+		return
+	}
+
+	copied, err := h.Store.InsertFileAndIncrementUsage(r.Context(), db.FileRecord{
+		UserID:         uid,
+		ParentFolderID: normalizedParent,
+		DriveFileID:    newDriveID,
+		Name:           uniqueName,
+		MimeType:       rec.MimeType,
+		SizeBytes:      rec.SizeBytes,
+		FileHash:       rec.FileHash,
+		IsPhoto:        rec.IsPhoto,
+	})
+	if err != nil {
+		_ = h.Drive.DeleteFile(r.Context(), newDriveID)
+		writeError(w, http.StatusInternalServerError, "failed to record copied file")
+		return
+	}
+	writeJSON(w, http.StatusCreated, copied)
+}
+
+func makeCopyName(original string, existing []db.FileRecord) string {
+	taken := make(map[string]struct{}, len(existing))
+	for _, f := range existing {
+		taken[f.Name] = struct{}{}
+	}
+	if _, exists := taken[original]; !exists {
+		return original
+	}
+
+	ext := filepath.Ext(original)
+	base := strings.TrimSuffix(original, ext)
+	candidate := base + "-copy" + ext
+	if _, exists := taken[candidate]; !exists {
+		return candidate
+	}
+	for i := 1; ; i++ {
+		candidate = fmt.Sprintf("%s-copy-%d%s", base, i, ext)
+		if _, exists := taken[candidate]; !exists {
+			return candidate
+		}
+	}
+}
+
 // DeleteFile moves a file to the Recycle Bin by default, or permanently deletes it when ?permanent=true.
 func (h *FileHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	uid, _ := UserIDFromContext(r.Context())
@@ -454,6 +554,111 @@ func (h *FileHandler) ListStarred(w http.ResponseWriter, r *http.Request) {
 		items = []db.FileRecord{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"files": items})
+}
+
+// SearchFiles searches non-trashed files and folders across the user's entire vault.
+func (h *FileHandler) SearchFiles(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"files": []db.FileRecord{}})
+		return
+	}
+	items, err := h.Store.SearchFiles(r.Context(), uid, q)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to search files")
+		return
+	}
+	if items == nil {
+		items = []db.FileRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": items})
+}
+
+// IssueMediaToken issues a 15-minute file-scoped JWT for <video>, <img>, and <iframe> playback.
+func (h *FileHandler) IssueMediaToken(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	fileID := chi.URLParam(r, "id")
+	rec, err := h.Store.GetFileByID(r.Context(), fileID, uid)
+	if err != nil || rec.IsFolder {
+		writeError(w, http.StatusNotFound, "file not found")
+		return
+	}
+	tok, err := security.IssueMediaJWT(uid, fileID, h.JWTSecret, 15*time.Minute)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to issue media token")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"token": tok})
+}
+
+func (h *FileHandler) authenticateMediaRequest(r *http.Request, fileID string) (string, bool) {
+	if authHeader := r.Header.Get("Authorization"); strings.HasPrefix(authHeader, "Bearer ") {
+		claims, err := security.ParseJWT(strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer ")), h.JWTSecret)
+		if err == nil && claims.Scope != "media" {
+			return claims.UserID, true
+		}
+	}
+	if qTok := strings.TrimSpace(r.URL.Query().Get("token")); qTok != "" {
+		claims, err := security.ParseJWT(qTok, h.JWTSecret)
+		if err == nil && claims.Scope == "media" && claims.FileID == fileID {
+			return claims.UserID, true
+		}
+	}
+	return "", false
+}
+
+// StreamMedia streams an owned file using either Bearer JWT or a file-scoped media token.
+func (h *FileHandler) StreamMedia(w http.ResponseWriter, r *http.Request) {
+	fileID := chi.URLParam(r, "id")
+	uid, ok := h.authenticateMediaRequest(r, fileID)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	rec, err := h.Store.GetFileByID(r.Context(), fileID, uid)
+	if err != nil || rec.IsFolder {
+		writeError(w, http.StatusNotFound, "file not found")
+		return
+	}
+	resp, err := h.Drive.OpenDownloadStream(r.Context(), rec.DriveFileID, r.Header.Get("Range"))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "failed to open media stream")
+		return
+	}
+	defer resp.Body.Close()
+	streamDriveResponse(w, resp, rec.Name, rec.MimeType)
+}
+
+// GetThumbnail proxies a file's thumbnail image from Google Drive if available.
+func (h *FileHandler) GetThumbnail(w http.ResponseWriter, r *http.Request) {
+	fileID := chi.URLParam(r, "id")
+	uid, ok := h.authenticateMediaRequest(r, fileID)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	rec, err := h.Store.GetFileByID(r.Context(), fileID, uid)
+	if err != nil || rec.IsFolder {
+		writeError(w, http.StatusNotFound, "file not found")
+		return
+	}
+	resp, err := h.Drive.OpenThumbnailStream(r.Context(), rec.DriveFileID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "thumbnail not available")
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		writeError(w, http.StatusNotFound, "thumbnail not available")
+		return
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 // ListTrash returns all soft-deleted files and folders in the user's Recycle Bin.

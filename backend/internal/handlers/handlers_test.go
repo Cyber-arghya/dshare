@@ -140,6 +140,9 @@ func (m *mockStore) InsertFileAndIncrementUsage(ctx context.Context, rec db.File
 	m.users[rec.UserID].StorageUsedBytes += rec.SizeBytes
 	return &rec, nil
 }
+func (m *mockStore) SearchFiles(ctx context.Context, userID, query string) ([]db.FileRecord, error) {
+	return nil, nil
+}
 func (m *mockStore) ListStarredFiles(ctx context.Context, userID string) ([]db.FileRecord, error) {
 	return nil, nil
 }
@@ -271,6 +274,9 @@ func (m *mockDrive) MoveFile(ctx context.Context, driveFileID, oldParentID, newP
 func (m *mockDrive) RenameFile(ctx context.Context, driveFileID, newName string) error {
 	return nil
 }
+func (m *mockDrive) CopyFile(ctx context.Context, driveFileID, newName, targetParentID string) (string, error) {
+	return "copied-drive-id", nil
+}
 func (m *mockDrive) DeleteFile(ctx context.Context, driveFileID string) error {
 	m.deleted = append(m.deleted, driveFileID)
 	return nil
@@ -281,6 +287,9 @@ func (m *mockDrive) OpenDownloadStream(ctx context.Context, driveFileID, rangeHe
 		Header:     http.Header{"Content-Type": []string{"text/plain"}},
 		Body:       io.NopCloser(strings.NewReader("hello private cloud")),
 	}, nil
+}
+func (m *mockDrive) OpenThumbnailStream(ctx context.Context, driveFileID string) (*http.Response, error) {
+	return nil, nil
 }
 
 func withAuthUser(r *http.Request, userID string) *http.Request {
@@ -487,5 +496,17 @@ func TestUserListAndRevokeOwnShareLink(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 when u1 revokes own share, got %d", w.Code)
+	}
+}
+
+func TestMakeCopyName(t *testing.T) {
+	existing := []db.FileRecord{
+		{Name: "report.pdf"},
+		{Name: "report-copy.pdf"},
+		{Name: "report-copy-1.pdf"},
+	}
+	got := makeCopyName("report.pdf", existing)
+	if got != "report-copy-2.pdf" {
+		t.Fatalf("expected report-copy-2.pdf, got %q", got)
 	}
 }

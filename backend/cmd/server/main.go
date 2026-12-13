@@ -67,8 +67,9 @@ func main() {
 		BootstrapSecret:     cfg.AdminBootstrapSecret,
 	}
 	fileHandler := &handlers.FileHandler{
-		Store: store,
-		Drive: driveClient,
+		Store:     store,
+		Drive:     driveClient,
+		JWTSecret: cfg.JWTSecret,
 	}
 	shareHandler := &handlers.ShareHandler{
 		Store: store,
@@ -96,6 +97,8 @@ func main() {
 	r.Post("/auth/login", authHandler.Login)
 	r.Get("/s/{token}", shareHandler.GetShareInfo)
 	r.Get("/s/{token}/download", shareHandler.DownloadShareLink)
+	r.Get("/files/{id}/stream", fileHandler.StreamMedia)
+	r.Get("/files/{id}/thumbnail", fileHandler.GetThumbnail)
 
 	// Authenticated routes
 	r.Group(func(r chi.Router) {
@@ -104,7 +107,9 @@ func main() {
 		r.Get("/auth/me", authHandler.Me)
 
 		r.Get("/files", fileHandler.ListFiles)
+		r.Get("/files/search", fileHandler.SearchFiles)
 		r.Get("/files/starred", fileHandler.ListStarred)
+		r.Post("/files/{id}/media-token", fileHandler.IssueMediaToken)
 		r.Get("/files/trash", fileHandler.ListTrash)
 		r.Delete("/files/trash", fileHandler.EmptyTrash)
 		r.Post("/files/folders", fileHandler.CreateFolder)
@@ -113,6 +118,7 @@ func main() {
 		r.Post("/files/upload-complete", fileHandler.UploadComplete)
 		r.Get("/files/{id}/download", fileHandler.DownloadFile)
 		r.Patch("/files/{id}/move", fileHandler.MoveFile)
+		r.Post("/files/{id}/copy", fileHandler.CopyFile)
 		r.Patch("/files/{id}/rename", fileHandler.RenameFile)
 		r.Patch("/files/{id}/star", fileHandler.ToggleStar)
 		r.Post("/files/{id}/restore", fileHandler.RestoreFile)

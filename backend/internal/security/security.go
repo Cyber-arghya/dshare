@@ -26,6 +26,8 @@ const (
 type Claims struct {
 	UserID string `json:"uid"`
 	Role   string `json:"role"`
+	FileID string `json:"fid,omitempty"`
+	Scope  string `json:"scope,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -89,6 +91,24 @@ func IssueJWT(userID, role, secret string, expiry time.Duration) (string, error)
 	claims := Claims{
 		UserID: userID,
 		Role:   role,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   userID,
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(expiry)),
+		},
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return token.SignedString([]byte(secret))
+}
+
+// IssueMediaJWT creates a short-lived JWT scoped strictly to streaming a single file.
+func IssueMediaJWT(userID, fileID, secret string, expiry time.Duration) (string, error) {
+	now := time.Now().UTC()
+	claims := Claims{
+		UserID: userID,
+		Role:   "media",
+		FileID: fileID,
+		Scope:  "media",
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID,
 			IssuedAt:  jwt.NewNumericDate(now),

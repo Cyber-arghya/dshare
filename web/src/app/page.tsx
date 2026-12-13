@@ -22,6 +22,7 @@ import { AdminConsole } from "@/components/AdminConsole";
 import { BinPanel } from "@/components/BinPanel";
 import { Crumb, FileManager } from "@/components/FileManager";
 import { MySharesPanel } from "@/components/MySharesPanel";
+import { PreviewDialog } from "@/components/PreviewDialog";
 import { SetupWizard } from "@/components/SetupWizard";
 import { ShareDialog } from "@/components/ShareDialog";
 import { StarredPanel } from "@/components/StarredPanel";
@@ -48,6 +49,7 @@ export default function HomePage() {
   const [files, setFiles] = useState<FileItem[]>([]);
   const [crumbs, setCrumbs] = useState<Crumb[]>([{ id: null, name: "My Vault" }]);
   const [shareTarget, setShareTarget] = useState<FileItem | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<FileItem | null>(null);
 
   const currentFolderId = crumbs[crumbs.length - 1].id;
 
@@ -456,6 +458,7 @@ export default function HomePage() {
           onOpenFolder={(f) => void handleOpenFolder(f)}
           onCrumbClick={(idx) => void handleCrumbClick(idx)}
           onCreateFolder={handleCreateFolder}
+          onPreview={setPreviewTarget}
           onDownload={handleDownload}
           onShare={setShareTarget}
           onRename={handleRename}
@@ -470,6 +473,14 @@ export default function HomePage() {
       )}
 
       <ShareDialog file={shareTarget} onClose={() => setShareTarget(null)} />
+      <PreviewDialog
+        file={previewTarget}
+        siblings={files}
+        onSelectFile={setPreviewTarget}
+        onDownload={handleDownload}
+        onShare={setShareTarget}
+        onClose={() => setPreviewTarget(null)}
+      />
     </main>
   );
 }
