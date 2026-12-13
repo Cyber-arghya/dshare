@@ -213,8 +213,8 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 	}
 
 	_, err = tx.Exec(ctx,
-		`UPDATE invites SET is_used = TRUE, used_by = $1 WHERE code = $2`,
-		u.ID, inviteCode,
+		`DELETE FROM invites WHERE code = $1`,
+		inviteCode,
 	)
 	if err != nil {
 		return nil, err
@@ -333,6 +333,7 @@ func (s *PgStore) ListInvites(ctx context.Context) ([]InviteRecord, error) {
 		`SELECT i.code, i.assigned_quota_bytes, i.is_used, i.used_by, u.email, i.created_at
 		 FROM invites i
 		 LEFT JOIN users u ON u.id = i.used_by
+		 WHERE i.is_used = FALSE
 		 ORDER BY i.created_at DESC`,
 	)
 	if err != nil {
