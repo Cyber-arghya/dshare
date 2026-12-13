@@ -1,0 +1,63 @@
+export const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8080";
+
+export interface User {
+  id: string;
+  email: string;
+  role: "admin" | "user";
+  storage_quota_bytes: number;
+  storage_used_bytes: number;
+}
+
+export interface FileItem {
+  id: string;
+  user_id: string;
+  parent_folder_id: string | null;
+  drive_file_id: string;
+  name: string;
+  mime_type: string;
+  is_folder: boolean;
+  size_bytes: number;
+  is_photo: boolean;
+  created_at: string;
+}
+
+export function getToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem("dshare_token");
+}
+
+export function setToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  if (token) localStorage.setItem("dshare_token", token);
+  else localStorage.removeItem("dshare_token");
+}
+
+export async function apiFetch<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const token = getToken();
+  const headers = new Headers(options.headers);
+  if (!headers.has("Content-Type") && options.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({ error: res.statusText }));
+    throw new Error(errBody.error || `Request failed (${res.status})`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes === 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / Math.pow(1024, idx);
+  return `${value.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
+}

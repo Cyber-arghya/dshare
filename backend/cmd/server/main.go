@@ -1,0 +1,120 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	chimw "github.com/go-chi/chi/v5/middleware"
+
+	"github.com/dshare/private-cloud/internal/config"
+	"github.com/dshare/private-cloud/internal/db"
+	"github.com/dshare/private-cloud/internal/gdrive"
+	"github.com/dshare/private-cloud/internal/handlers"
+)
+
+func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("config error: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	store, err := db.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		log.Fatalf("database connection failed: %v", err)
+	}
+	defer store.Close()
+
+	driveClient := gdrive.NewGoogleDriveManager(cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.GoogleRefreshToken)
+
+	authHandler := &handlers.AuthHandler{
+		Store:               store,
+		Drive:               driveClient,
+		MasterDriveFolderID: cfg.MasterDriveFolderID,
+		JWTSecret:           cfg.JWTSecret,
+		JWTExpiry:           time.Duration(cfg.JWTExpirationHours) * time.Hour,
+		BootstrapSecret:     cfg.AdminBootstrapSecret,
+	}
+	fileHandler := &handlers.FileHandler{
+		Store: store,
+		Drive: driveClient,
+	}
+	shareHandler := &handlers.ShareHandler{
+		Store: store,
+		Drive: driveClient,
+	}
+
+	r := chi.NewRouter()
+	r.Use(chimw.RealIP)
+	r.Use(chimw.Logger)
+	r.Use(chimw.Recoverer)
+	r.Use(handlers.CORSMiddleware(cfg.AllowedOrigins))
+
+	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	// Public auth & share endpoints
+	r.Post("/auth/bootstrap-admin", authHandler.BootstrapAdmin)
+	r.Post("/auth/register", authHandler.Register)
+	r.Post("/auth/login", authHandler.Login)
+	r.Get("/s/{token}", shareHandler.GetShareInfo)
+	r.Get("/s/{token}/download", shareHandler.DownloadShareLink)
+
+	// Authenticated routes
+	r.Group(func(r chi.Router) {
+		r.Use(handlers.RequireAuth(cfg.JWTSecret))
+
+		r.Get("/auth/me", authHandler.Me)
+
+		r.Get("/files", fileHandler.ListFiles)
+		r.Post("/files/folders", fileHandler.CreateFolder)
+		r.Get("/files/check-hash/{hash}", fileHandler.CheckHash)
+		r.Post("/files/upload-init", fileHandler.UploadInit)
+		r.Post("/files/upload-complete", fileHandler.UploadComplete)
+		r.Get("/files/{id}/download", fileHandler.DownloadFile)
+		r.Delete("/files/{id}", fileHandler.DeleteFile)
+
+		r.Post("/share", shareHandler.CreateShareLink)
+
+		// Admin-only routes
+		r.Group(func(r chi.Router) {
+			r.Use(handlers.RequireAdmin)
+			r.Post("/admin/invites", authHandler.CreateInvite)
+		})
+	})
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		log.Printf("5TB Private Cloud Go API listening on :%s (%s)", cfg.Port, cfg.Environment)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("server error: %v", err)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("graceful shutdown error: %v", err)
+	}
+	log.Println("server stopped cleanly")
+}

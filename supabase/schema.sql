@@ -1,0 +1,119 @@
+-- 5TB Private Cloud - Supabase PostgreSQL Schema
+-- Run this script in the Supabase SQL Editor.
+
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- Clean teardown for fresh deployments (comment out in production updates)
+-- DROP TABLE IF EXISTS migration_jobs CASCADE;
+-- DROP TABLE IF EXISTS shared_links CASCADE;
+-- DROP TABLE IF EXISTS files CASCADE;
+-- DROP TABLE IF EXISTS invites CASCADE;
+-- DROP TABLE IF EXISTS users CASCADE;
+
+-- 1. USERS TABLE
+CREATE TABLE IF NOT EXISTS users (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email VARCHAR(255) UNIQUE NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    role VARCHAR(50) NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+    drive_root_folder_id VARCHAR(255) NOT NULL,
+    storage_quota_bytes BIGINT NOT NULL DEFAULT 536870912000, -- Default 500GB
+    storage_used_bytes BIGINT NOT NULL DEFAULT 0 CHECK (storage_used_bytes >= 0),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+-- 2. INVITES TABLE
+CREATE TABLE IF NOT EXISTS invites (
+    code VARCHAR(64) PRIMARY KEY,
+    assigned_quota_bytes BIGINT NOT NULL DEFAULT 536870912000,
+    is_used BOOLEAN NOT NULL DEFAULT FALSE,
+    used_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+-- 3. FILES TABLE (Files & Folders)
+CREATE TABLE IF NOT EXISTS files (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    parent_folder_id UUID REFERENCES files(id) ON DELETE CASCADE,
+    drive_file_id VARCHAR(255) UNIQUE NOT NULL,
+    name VARCHAR(512) NOT NULL,
+    mime_type VARCHAR(255) NOT NULL,
+    is_folder BOOLEAN NOT NULL DEFAULT FALSE,
+    size_bytes BIGINT NOT NULL DEFAULT 0 CHECK (size_bytes >= 0),
+    file_hash VARCHAR(64),
+    is_photo BOOLEAN NOT NULL DEFAULT FALSE,
+    source_gmail VARCHAR(255),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+-- 4. SHARED LINKS TABLE
+CREATE TABLE IF NOT EXISTS shared_links (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    file_id UUID NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    short_token VARCHAR(32) UNIQUE NOT NULL,
+    password_hash VARCHAR(255),
+    expires_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+-- 5. MIGRATION JOBS TABLE
+CREATE TABLE IF NOT EXISTS migration_jobs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    source_email VARCHAR(255) NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'running', 'paused_rate_limit', 'completed', 'failed')),
+    total_files INT NOT NULL DEFAULT 0,
+    copied_files INT NOT NULL DEFAULT 0,
+    total_bytes BIGINT NOT NULL DEFAULT 0,
+    copied_bytes BIGINT NOT NULL DEFAULT 0,
+    last_cursor VARCHAR(255),
+    error_message TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+-- PERFORMANCE INDEXES
+CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+CREATE INDEX IF NOT EXISTS idx_files_user_id ON files(user_id);
+CREATE INDEX IF NOT EXISTS idx_files_parent_folder ON files(user_id, parent_folder_id);
+CREATE INDEX IF NOT EXISTS idx_files_hash ON files(user_id, file_hash);
+CREATE INDEX IF NOT EXISTS idx_files_is_photo ON files(user_id, is_photo);
+CREATE INDEX IF NOT EXISTS idx_shared_links_token ON shared_links(short_token);
+CREATE INDEX IF NOT EXISTS idx_migration_jobs_user ON migration_jobs(user_id);
+CREATE INDEX IF NOT EXISTS idx_migration_jobs_status ON migration_jobs(status);
+
+-- TRIGGER FOR UPDATED_AT ON MIGRATION JOBS
+CREATE OR REPLACE FUNCTION update_updated_at_column()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = TIMEZONE('utc', NOW());
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_migration_jobs_updated_at ON migration_jobs;
+CREATE TRIGGER trg_migration_jobs_updated_at
+BEFORE UPDATE ON migration_jobs
+FOR EACH ROW EXECUTE PROCEDURE update_updated_at_column();
+
+-- ATOMIC STORAGE COUNTER HELPERS
+CREATE OR REPLACE FUNCTION increment_storage_used(user_id_param UUID, bytes_param BIGINT)
+RETURNS VOID AS $$
+BEGIN
+    UPDATE users
+    SET storage_used_bytes = storage_used_bytes + GREATEST(0, bytes_param)
+    WHERE id = user_id_param;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION decrement_storage_used(user_id_param UUID, bytes_param BIGINT)
+RETURNS VOID AS $$
+BEGIN
+    UPDATE users
+    SET storage_used_bytes = GREATEST(0, storage_used_bytes - GREATEST(0, bytes_param))
+    WHERE id = user_id_param;
+END;
+$$ LANGUAGE plpgsql;

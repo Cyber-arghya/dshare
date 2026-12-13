@@ -1,0 +1,25 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+context.local.md
+
+# Go Backend
+backend/bin/
+backend/*.exe
+backend/.gocache/
+
+# Node / Next.js
+web/node_modules/
+web/.next/
+web/out/
+
+# Mobile / Flutter
+mobile/.dart_tool/
+mobile/build/
+*.jks
+key.properties
+
+# OS / Editor
+.DS_Store
+Thumbs.db

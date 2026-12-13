@@ -1,0 +1,273 @@
+package handlers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/dshare/private-cloud/internal/db"
+	"github.com/dshare/private-cloud/internal/gdrive"
+	"github.com/dshare/private-cloud/internal/security"
+)
+
+type mockStore struct {
+	users       map[string]*db.User
+	files       map[string]*db.FileRecord
+	shares      map[string]*db.ShareLinkWithFile
+	folderDrive map[string]string
+}
+
+func newMockStore() *mockStore {
+	return &mockStore{
+		users:       make(map[string]*db.User),
+		files:       make(map[string]*db.FileRecord),
+		shares:      make(map[string]*db.ShareLinkWithFile),
+		folderDrive: make(map[string]string),
+	}
+}
+
+func (m *mockStore) CreateInvite(ctx context.Context, code string, quotaBytes int64) error {
+	return nil
+}
+func (m *mockStore) RegisterWithInvite(ctx context.Context, email, passwordHash, inviteCode, driveRootFolderID string) (*db.User, error) {
+	return nil, db.ErrInvalidInvite
+}
+func (m *mockStore) CountUsers(ctx context.Context) (int64, error) {
+	return int64(len(m.users)), nil
+}
+func (m *mockStore) CreateAdminUser(ctx context.Context, email, passwordHash, driveRootFolderID string, quotaBytes int64) (*db.User, error) {
+	return nil, nil
+}
+func (m *mockStore) GetUserByEmail(ctx context.Context, email string) (*db.User, error) {
+	return nil, db.ErrNotFound
+}
+func (m *mockStore) GetUserByID(ctx context.Context, userID string) (*db.User, error) {
+	u, ok := m.users[userID]
+	if !ok {
+		return nil, db.ErrNotFound
+	}
+	return u, nil
+}
+func (m *mockStore) ListFiles(ctx context.Context, userID string, parentFolderID *string) ([]db.FileRecord, error) {
+	return nil, nil
+}
+func (m *mockStore) GetFileByID(ctx context.Context, fileID, userID string) (*db.FileRecord, error) {
+	f, ok := m.files[fileID]
+	if !ok || f.UserID != userID {
+		return nil, db.ErrNotFound
+	}
+	return f, nil
+}
+func (m *mockStore) GetFolderDriveID(ctx context.Context, folderID, userID string) (string, error) {
+	key := userID + ":" + folderID
+	id, ok := m.folderDrive[key]
+	if !ok {
+		return "", db.ErrNotFound
+	}
+	return id, nil
+}
+func (m *mockStore) FindFileByHash(ctx context.Context, userID, fileHash string) (*db.FileRecord, error) {
+	return nil, db.ErrNotFound
+}
+func (m *mockStore) CreateFolderRecord(ctx context.Context, userID string, parentFolderID *string, driveFileID, name string) (*db.FileRecord, error) {
+	return nil, nil
+}
+func (m *mockStore) InsertFileAndIncrementUsage(ctx context.Context, rec db.FileRecord) (*db.FileRecord, error) {
+	rec.ID = "file-new"
+	m.files[rec.ID] = &rec
+	m.users[rec.UserID].StorageUsedBytes += rec.SizeBytes
+	return &rec, nil
+}
+func (m *mockStore) DeleteFileAndDecrementUsage(ctx context.Context, fileID, userID string) (string, error) {
+	return "", db.ErrNotFound
+}
+func (m *mockStore) CreateShareLink(ctx context.Context, link db.ShareLink) (*db.ShareLink, error) {
+	link.ID = "share-1"
+	f := m.files[link.FileID]
+	m.shares[link.ShortToken] = &db.ShareLinkWithFile{
+		Link:        link,
+		FileName:    f.Name,
+		MimeType:    f.MimeType,
+		SizeBytes:   f.SizeBytes,
+		DriveFileID: f.DriveFileID,
+	}
+	return &link, nil
+}
+func (m *mockStore) GetShareLinkByToken(ctx context.Context, token string) (*db.ShareLinkWithFile, error) {
+	s, ok := m.shares[token]
+	if !ok {
+		return nil, db.ErrNotFound
+	}
+	return s, nil
+}
+
+type mockDrive struct {
+	lastOrigin string
+	meta       *gdrive.DriveFileMetadata
+	deleted    []string
+}
+
+func (m *mockDrive) CreateFolder(ctx context.Context, name, parentID string) (string, error) {
+	return "drive-folder-1", nil
+}
+func (m *mockDrive) InitResumableUpload(ctx context.Context, name, mimeType string, sizeBytes int64, parentID, origin string) (string, error) {
+	m.lastOrigin = origin
+	return "https://www.googleapis.com/upload/drive/v3/files?upload_id=abc", nil
+}
+func (m *mockDrive) GetFileMetadata(ctx context.Context, driveFileID string) (*gdrive.DriveFileMetadata, error) {
+	return m.meta, nil
+}
+func (m *mockDrive) DeleteFile(ctx context.Context, driveFileID string) error {
+	m.deleted = append(m.deleted, driveFileID)
+	return nil
+}
+func (m *mockDrive) OpenDownloadStream(ctx context.Context, driveFileID, rangeHeader string) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/plain"}},
+		Body:       io.NopCloser(strings.NewReader("hello private cloud")),
+	}, nil
+}
+
+func withAuthUser(r *http.Request, userID string) *http.Request {
+	ctx := context.WithValue(r.Context(), ctxUserIDKey, userID)
+	ctx = context.WithValue(ctx, ctxRoleKey, "user")
+	return r.WithContext(ctx)
+}
+
+func TestUploadInitQuotaAndIDORAndOrigin(t *testing.T) {
+	store := newMockStore()
+	store.users["u1"] = &db.User{
+		ID:                "u1",
+		DriveRootFolderID: "drive-root-u1",
+		StorageQuotaBytes: 1000,
+		StorageUsedBytes:  900,
+	}
+	drive := &mockDrive{}
+	h := &FileHandler{Store: store, Drive: drive}
+
+	// 1. Quota exceeded
+	req := httptest.NewRequest(http.MethodPost, "/files/upload-init", bytes.NewBufferString(`{"name":"big.bin","mime_type":"application/octet-stream","size_bytes":200}`))
+	req = withAuthUser(req, "u1")
+	w := httptest.NewRecorder()
+	h.UploadInit(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for quota exceeded, got %d", w.Code)
+	}
+
+	// 2. IDOR: parent folder belonging to another user must be rejected
+	store.folderDrive["u2:folder-u2"] = "drive-folder-u2"
+	req = httptest.NewRequest(http.MethodPost, "/files/upload-init", bytes.NewBufferString(`{"name":"a.txt","mime_type":"text/plain","size_bytes":50,"parent_folder_id":"folder-u2"}`))
+	req = withAuthUser(req, "u1")
+	w = httptest.NewRecorder()
+	h.UploadInit(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for foreign parent_folder_id, got %d", w.Code)
+	}
+
+	// 3. Valid request forwards Origin header
+	req = httptest.NewRequest(http.MethodPost, "/files/upload-init", bytes.NewBufferString(`{"name":"a.txt","mime_type":"text/plain","size_bytes":50}`))
+	req.Header.Set("Origin", "https://cloud.example.com")
+	req = withAuthUser(req, "u1")
+	w = httptest.NewRecorder()
+	h.UploadInit(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if drive.lastOrigin != "https://cloud.example.com" {
+		t.Fatalf("expected Origin forwarded to Google Drive, got %q", drive.lastOrigin)
+	}
+}
+
+func TestUploadCompleteVerifiesDriveParentAndSize(t *testing.T) {
+	store := newMockStore()
+	store.users["u1"] = &db.User{
+		ID:                "u1",
+		DriveRootFolderID: "drive-root-u1",
+		StorageQuotaBytes: 1000,
+		StorageUsedBytes:  900,
+	}
+	drive := &mockDrive{
+		meta: &gdrive.DriveFileMetadata{
+			ID:      "g-1",
+			Name:    "real.bin",
+			Size:    500, // Exceeds remaining 100 bytes!
+			Parents: []string{"drive-root-u1"},
+		},
+	}
+	h := &FileHandler{Store: store, Drive: drive}
+
+	req := httptest.NewRequest(http.MethodPost, "/files/upload-complete", bytes.NewBufferString(`{"drive_file_id":"g-1","name":"real.bin"}`))
+	req = withAuthUser(req, "u1")
+	w := httptest.NewRecorder()
+	h.UploadComplete(w, req)
+
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 when Drive reports actual size > remaining quota, got %d", w.Code)
+	}
+	if len(drive.deleted) != 1 || drive.deleted[0] != "g-1" {
+		t.Fatalf("expected oversized orphan file to be deleted from Drive, got %v", drive.deleted)
+	}
+}
+
+func TestShareLinkPasswordAndExpiry(t *testing.T) {
+	store := newMockStore()
+	pwHash, _ := security.HashPassword("secret123")
+	future := time.Now().UTC().Add(time.Hour)
+	store.shares["tok1"] = &db.ShareLinkWithFile{
+		Link: db.ShareLink{
+			ShortToken:   "tok1",
+			PasswordHash: &pwHash,
+			ExpiresAt:    &future,
+		},
+		FileName:    "doc.txt",
+		MimeType:    "text/plain",
+		SizeBytes:   19,
+		DriveFileID: "g-doc",
+	}
+
+	h := &ShareHandler{Store: store, Drive: &mockDrive{}}
+	r := chi.NewRouter()
+	r.Get("/s/{token}/download", h.DownloadShareLink)
+
+	// Wrong password -> 401
+	req := httptest.NewRequest(http.MethodGet, "/s/tok1/download", nil)
+	req.Header.Set("X-Share-Password", "wrong")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong share password, got %d", w.Code)
+	}
+
+	// Correct password -> 200 + streamed body
+	req = httptest.NewRequest(http.MethodGet, "/s/tok1/download", nil)
+	req.Header.Set("X-Share-Password", "secret123")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	if w.Body.String() != "hello private cloud" {
+		t.Fatalf("unexpected streamed body: %q", w.Body.String())
+	}
+
+	// Expired link -> 410 Gone
+	past := time.Now().UTC().Add(-time.Minute)
+	store.shares["tok1"].Link.ExpiresAt = &past
+	req = httptest.NewRequest(http.MethodGet, "/s/tok1/download", nil)
+	req.Header.Set("X-Share-Password", "secret123")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusGone {
+		t.Fatalf("expected 410 Gone for expired link, got %d", w.Code)
+	}
+	_ = json.NewDecoder
+}
