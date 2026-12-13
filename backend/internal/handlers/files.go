@@ -25,6 +25,10 @@ type createFolderRequest struct {
 	ParentFolderID *string `json:"parent_folder_id"`
 }
 
+type moveFileRequest struct {
+	ParentFolderID *string `json:"parent_folder_id"`
+}
+
 type uploadInitRequest struct {
 	Name           string  `json:"name"`
 	MimeType       string  `json:"mime_type"`
@@ -280,6 +284,63 @@ func (h *FileHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 
 	streamDriveResponse(w, resp, rec.Name, rec.MimeType)
+}
+
+// MoveFile moves an owned file or folder into another owned folder (or root when parent_folder_id is null).
+func (h *FileHandler) MoveFile(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	fileID := chi.URLParam(r, "id")
+
+	var req moveFileRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.ParentFolderID != nil && strings.TrimSpace(*req.ParentFolderID) == fileID {
+		writeError(w, http.StatusBadRequest, "cannot move folder into itself")
+		return
+	}
+
+	user, err := h.Store.GetUserByID(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "user not found")
+		return
+	}
+
+	rec, err := h.Store.GetFileByID(r.Context(), fileID, uid)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "file not found")
+		return
+	}
+
+	var normalizedParent *string
+	if req.ParentFolderID != nil && strings.TrimSpace(*req.ParentFolderID) != "" {
+		p := strings.TrimSpace(*req.ParentFolderID)
+		normalizedParent = &p
+	}
+
+	newDriveParent, err := h.resolveParentDriveFolder(r, user, normalizedParent)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "target folder not found")
+		return
+	}
+	oldDriveParent, err := h.resolveParentDriveFolder(r, user, rec.ParentFolderID)
+	if err != nil {
+		oldDriveParent = user.DriveRootFolderID
+	}
+
+	if oldDriveParent != newDriveParent {
+		if err := h.Drive.MoveFile(r.Context(), rec.DriveFileID, oldDriveParent, newDriveParent); err != nil {
+			writeError(w, http.StatusBadGateway, "failed to move file in drive")
+			return
+		}
+	}
+
+	if err := h.Store.MoveFile(r.Context(), fileID, uid, normalizedParent); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update file parent")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "moved"})
 }
 
 // DeleteFile deletes a file from PostgreSQL and Google Drive and refunds user quota.

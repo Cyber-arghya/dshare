@@ -32,6 +32,7 @@ type DriveClient interface {
 	CreateFolder(ctx context.Context, name, parentID string) (string, error)
 	InitResumableUpload(ctx context.Context, name, mimeType string, sizeBytes int64, parentID, origin string) (string, error)
 	GetFileMetadata(ctx context.Context, driveFileID string) (*DriveFileMetadata, error)
+	MoveFile(ctx context.Context, driveFileID, oldParentID, newParentID string) error
 	DeleteFile(ctx context.Context, driveFileID string) error
 	OpenDownloadStream(ctx context.Context, driveFileID, rangeHeader string) (*http.Response, error)
 }
@@ -360,6 +361,41 @@ func (g *GoogleDriveManager) GetFileMetadata(ctx context.Context, driveFileID st
 		return nil, err
 	}
 	return &meta, nil
+}
+
+// MoveFile updates a file's parent folder in Google Drive.
+func (g *GoogleDriveManager) MoveFile(ctx context.Context, driveFileID, oldParentID, newParentID string) error {
+	token, err := g.getAccessToken(ctx)
+	if err != nil {
+		return err
+	}
+
+	params := url.Values{}
+	if newParentID != "" {
+		params.Set("addParents", newParentID)
+	}
+	if oldParentID != "" {
+		params.Set("removeParents", oldParentID)
+	}
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s?%s", url.PathEscape(driveFileID), params.Encode())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, endpoint, bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	res, err := g.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
+		return fmt.Errorf("move file failed (%d): %s", res.StatusCode, string(errBody))
+	}
+	return nil
 }
 
 // DeleteFile permanently deletes a file or folder from Google Drive.

@@ -109,6 +109,7 @@ func main() {
 		r.Post("/files/upload-init", fileHandler.UploadInit)
 		r.Post("/files/upload-complete", fileHandler.UploadComplete)
 		r.Get("/files/{id}/download", fileHandler.DownloadFile)
+		r.Patch("/files/{id}/move", fileHandler.MoveFile)
 		r.Delete("/files/{id}", fileHandler.DeleteFile)
 
 		r.Get("/share", shareHandler.ListMyShares)

@@ -2,16 +2,10 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  Download,
-  File as FileIcon,
-  Folder,
-  FolderPlus,
   HardDrive,
   LogOut,
-  Share2,
   Shield,
   ShieldCheck,
-  Trash2,
 } from "lucide-react";
 import {
   API_BASE,
@@ -23,8 +17,8 @@ import {
   User,
 } from "@/lib/api";
 import { AdminConsole } from "@/components/AdminConsole";
+import { Crumb, FileManager } from "@/components/FileManager";
 import { MySharesPanel } from "@/components/MySharesPanel";
-import { ResumableUploader } from "@/components/ResumableUploader";
 import { SetupWizard } from "@/components/SetupWizard";
 import { ShareDialog } from "@/components/ShareDialog";
 
@@ -49,7 +43,6 @@ export default function HomePage() {
 
   const [files, setFiles] = useState<FileItem[]>([]);
   const [crumbs, setCrumbs] = useState<Crumb[]>([{ id: null, name: "My Vault" }]);
-  const [newFolderName, setNewFolderName] = useState("");
   const [shareTarget, setShareTarget] = useState<FileItem | null>(null);
 
   const currentFolderId = crumbs[crumbs.length - 1].id;
@@ -125,15 +118,11 @@ export default function HomePage() {
     await loadFiles(target.id);
   };
 
-  const handleCreateFolder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const name = newFolderName.trim();
-    if (!name) return;
+  const handleCreateFolder = async (name: string) => {
     await apiFetch("/files/folders", {
       method: "POST",
       body: JSON.stringify({ name, parent_folder_id: currentFolderId }),
     });
-    setNewFolderName("");
     await loadFiles(currentFolderId);
   };
 
@@ -359,125 +348,19 @@ export default function HomePage() {
       ) : activeTab === "shares" ? (
         <MySharesPanel />
       ) : (
-        <>
-          {/* Uploader */}
-          <ResumableUploader
-            currentFolderId={currentFolderId}
-            onUploadComplete={() => {
-              void loadFiles(currentFolderId);
-              void refreshProfile();
-            }}
-          />
-
-          {/* Breadcrumbs & New Folder */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1.5 text-xs">
-              {crumbs.map((c, idx) => (
-                <React.Fragment key={c.id ?? "root"}>
-                  {idx > 0 && <span className="text-slate-600">/</span>}
-                  <button
-                    type="button"
-                    onClick={() => void handleCrumbClick(idx)}
-                    className="rounded px-2 py-1 font-medium text-slate-300 hover:bg-slate-800"
-                  >
-                    {c.name}
-                  </button>
-                </React.Fragment>
-              ))}
-            </nav>
-
-            <form onSubmit={handleCreateFolder} className="flex items-center gap-2">
-              <input
-                type="text"
-                value={newFolderName}
-                onChange={(e) => setNewFolderName(e.target.value)}
-                placeholder="New folder name"
-                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-              >
-                <FolderPlus className="h-3.5 w-3.5" /> Create
-              </button>
-            </form>
-          </div>
-
-          {/* Files Table */}
-          <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
-            {files.length === 0 ? (
-              <p className="p-8 text-center text-sm text-slate-500">
-                This folder is empty. Upload a file or create a subfolder.
-              </p>
-            ) : (
-              <ul className="divide-y divide-slate-800">
-                {files.map((item) => (
-                  <li
-                    key={item.id}
-                    className="flex items-center justify-between gap-4 px-4 py-3 hover:bg-slate-800/40"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      {item.is_folder ? (
-                        <Folder className="h-5 w-5 shrink-0 text-amber-400" />
-                      ) : (
-                        <FileIcon className="h-5 w-5 shrink-0 text-sky-400" />
-                      )}
-                      <div className="min-w-0">
-                        {item.is_folder ? (
-                          <button
-                            type="button"
-                            onClick={() => void handleOpenFolder(item)}
-                            className="truncate text-sm font-medium text-slate-100 hover:underline"
-                          >
-                            {item.name}
-                          </button>
-                        ) : (
-                          <p className="truncate text-sm font-medium text-slate-100">
-                            {item.name}
-                          </p>
-                        )}
-                        <p className="text-xs text-slate-500">
-                          {item.is_folder ? "Folder" : formatBytes(item.size_bytes)}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {!item.is_folder && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => void handleDownload(item)}
-                            title="Download"
-                            className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-                          >
-                            <Download className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setShareTarget(item)}
-                            title="Share"
-                            className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-sky-400"
-                          >
-                            <Share2 className="h-4 w-4" />
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void handleDelete(item)}
-                        title="Delete"
-                        className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </>
+        <FileManager
+          files={files}
+          crumbs={crumbs}
+          onOpenFolder={(f) => void handleOpenFolder(f)}
+          onCrumbClick={(idx) => void handleCrumbClick(idx)}
+          onCreateFolder={handleCreateFolder}
+          onDownload={handleDownload}
+          onShare={setShareTarget}
+          onDelete={handleDelete}
+          onRefresh={async () => {
+            await Promise.all([loadFiles(currentFolderId), refreshProfile()]);
+          }}
+        />
       )}
 
       <ShareDialog file={shareTarget} onClose={() => setShareTarget(null)} />

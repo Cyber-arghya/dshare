@@ -120,6 +120,7 @@ type Store interface {
 	FindFileByHash(ctx context.Context, userID, fileHash string) (*FileRecord, error)
 	CreateFolderRecord(ctx context.Context, userID string, parentFolderID *string, driveFileID, name string) (*FileRecord, error)
 	InsertFileAndIncrementUsage(ctx context.Context, rec FileRecord) (*FileRecord, error)
+	MoveFile(ctx context.Context, fileID, userID string, newParentID *string) error
 	DeleteFileAndDecrementUsage(ctx context.Context, fileID, userID string) (string, error)
 	CreateShareLink(ctx context.Context, link ShareLink) (*ShareLink, error)
 	GetShareLinkByToken(ctx context.Context, token string) (*ShareLinkWithFile, error)
@@ -516,6 +517,20 @@ func (s *PgStore) InsertFileAndIncrementUsage(ctx context.Context, rec FileRecor
 		return nil, err
 	}
 	return &inserted, nil
+}
+
+func (s *PgStore) MoveFile(ctx context.Context, fileID, userID string, newParentID *string) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE files SET parent_folder_id = $1 WHERE id = $2 AND user_id = $3`,
+		newParentID, fileID, userID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PgStore) DeleteFileAndDecrementUsage(ctx context.Context, fileID, userID string) (string, error) {
