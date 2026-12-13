@@ -112,6 +112,8 @@ func main() {
 		r.Post("/files/upload-complete", fileHandler.UploadComplete)
 		r.Get("/files/{id}/download", fileHandler.DownloadFile)
 		r.Patch("/files/{id}/move", fileHandler.MoveFile)
+		r.Patch("/files/{id}/rename", fileHandler.RenameFile)
+		r.Patch("/files/{id}/star", fileHandler.ToggleStar)
 		r.Post("/files/{id}/restore", fileHandler.RestoreFile)
 		r.Delete("/files/{id}", fileHandler.DeleteFile)
 

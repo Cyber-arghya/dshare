@@ -171,6 +171,22 @@ func (m *mockStore) MoveFile(ctx context.Context, fileID, userID string, newPare
 	f.ParentFolderID = newParentID
 	return nil
 }
+func (m *mockStore) RenameFile(ctx context.Context, fileID, userID, newName string) error {
+	f, ok := m.files[fileID]
+	if !ok || f.UserID != userID {
+		return db.ErrNotFound
+	}
+	f.Name = newName
+	return nil
+}
+func (m *mockStore) SetFileStarred(ctx context.Context, fileID, userID string, starred bool) error {
+	f, ok := m.files[fileID]
+	if !ok || f.UserID != userID {
+		return db.ErrNotFound
+	}
+	f.IsStarred = starred
+	return nil
+}
 func (m *mockStore) DeleteFileAndDecrementUsage(ctx context.Context, fileID, userID string) (string, error) {
 	return "", db.ErrNotFound
 }
@@ -247,6 +263,9 @@ func (m *mockDrive) GetFileMetadata(ctx context.Context, driveFileID string) (*g
 	return m.meta, nil
 }
 func (m *mockDrive) MoveFile(ctx context.Context, driveFileID, oldParentID, newParentID string) error {
+	return nil
+}
+func (m *mockDrive) RenameFile(ctx context.Context, driveFileID, newName string) error {
 	return nil
 }
 func (m *mockDrive) DeleteFile(ctx context.Context, driveFileID string) error {

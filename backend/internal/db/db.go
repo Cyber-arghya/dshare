@@ -61,6 +61,7 @@ type FileRecord struct {
 	SizeBytes      int64     `json:"size_bytes"`
 	FileHash       *string   `json:"file_hash,omitempty"`
 	IsPhoto        bool       `json:"is_photo"`
+	IsStarred      bool       `json:"is_starred"`
 	TrashedAt      *time.Time `json:"trashed_at,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 }
@@ -123,6 +124,8 @@ type Store interface {
 	CreateFolderRecord(ctx context.Context, userID string, parentFolderID *string, driveFileID, name string) (*FileRecord, error)
 	InsertFileAndIncrementUsage(ctx context.Context, rec FileRecord) (*FileRecord, error)
 	MoveFile(ctx context.Context, fileID, userID string, newParentID *string) error
+	RenameFile(ctx context.Context, fileID, userID, newName string) error
+	SetFileStarred(ctx context.Context, fileID, userID string, starred bool) error
 	TrashFile(ctx context.Context, fileID, userID string) error
 	RestoreFile(ctx context.Context, fileID, userID string) error
 	EmptyTrash(ctx context.Context, userID string) ([]string, error)
@@ -405,16 +408,16 @@ func (s *PgStore) ListFiles(ctx context.Context, userID string, parentFolderID *
 	var err error
 	if parentFolderID == nil {
 		rows, err = s.pool.Query(ctx,
-			`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, trashed_at, created_at
+			`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, is_starred, trashed_at, created_at
 			 FROM files WHERE user_id = $1 AND parent_folder_id IS NULL AND trashed_at IS NULL
-			 ORDER BY is_folder DESC, created_at DESC`,
+			 ORDER BY is_folder DESC, is_starred DESC, created_at DESC`,
 			userID,
 		)
 	} else {
 		rows, err = s.pool.Query(ctx,
-			`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, trashed_at, created_at
+			`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, is_starred, trashed_at, created_at
 			 FROM files WHERE user_id = $1 AND parent_folder_id = $2 AND trashed_at IS NULL
-			 ORDER BY is_folder DESC, created_at DESC`,
+			 ORDER BY is_folder DESC, is_starred DESC, created_at DESC`,
 			userID, *parentFolderID,
 		)
 	}
@@ -426,7 +429,7 @@ func (s *PgStore) ListFiles(ctx context.Context, userID string, parentFolderID *
 	var result []FileRecord
 	for rows.Next() {
 		var f FileRecord
-		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.TrashedAt, &f.CreatedAt); err != nil {
+		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.IsStarred, &f.TrashedAt, &f.CreatedAt); err != nil {
 			return nil, err
 		}
 		result = append(result, f)
@@ -436,7 +439,7 @@ func (s *PgStore) ListFiles(ctx context.Context, userID string, parentFolderID *
 
 func (s *PgStore) ListTrashedFiles(ctx context.Context, userID string) ([]FileRecord, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, trashed_at, created_at
+		`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, is_starred, trashed_at, created_at
 		 FROM files WHERE user_id = $1 AND trashed_at IS NOT NULL
 		 ORDER BY trashed_at DESC`,
 		userID,
@@ -449,7 +452,7 @@ func (s *PgStore) ListTrashedFiles(ctx context.Context, userID string) ([]FileRe
 	var result []FileRecord
 	for rows.Next() {
 		var f FileRecord
-		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.TrashedAt, &f.CreatedAt); err != nil {
+		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.IsStarred, &f.TrashedAt, &f.CreatedAt); err != nil {
 			return nil, err
 		}
 		result = append(result, f)
@@ -551,6 +554,34 @@ func (s *PgStore) MoveFile(ctx context.Context, fileID, userID string, newParent
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE files SET parent_folder_id = $1 WHERE id = $2 AND user_id = $3`,
 		newParentID, fileID, userID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) RenameFile(ctx context.Context, fileID, userID, newName string) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE files SET name = $1 WHERE id = $2 AND user_id = $3`,
+		newName, fileID, userID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) SetFileStarred(ctx context.Context, fileID, userID string, starred bool) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE files SET is_starred = $1 WHERE id = $2 AND user_id = $3`,
+		starred, fileID, userID,
 	)
 	if err != nil {
 		return err

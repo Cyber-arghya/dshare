@@ -38,6 +38,7 @@ export interface FileItem {
   is_folder: boolean;
   size_bytes: number;
   is_photo: boolean;
+  is_starred?: boolean;
   created_at: string;
 }
 

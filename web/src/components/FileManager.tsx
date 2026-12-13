@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -17,10 +18,14 @@ import {
   LayoutGrid,
   List,
   MoreVertical,
+  Pencil,
   Search,
   Share2,
+  Square,
+  Star,
   Trash2,
   UploadCloud,
+  X,
 } from "lucide-react";
 import { apiFetch, FileItem, formatBytes } from "@/lib/api";
 import { uploadFileDirect } from "@/lib/uploader";
@@ -53,11 +58,15 @@ interface FileManagerProps {
   onCreateFolder: (name: string) => Promise<void>;
   onDownload: (item: FileItem) => Promise<void>;
   onShare: (item: FileItem) => void;
+  onRename: (item: FileItem, newName: string) => Promise<void>;
+  onToggleStar: (item: FileItem) => Promise<void>;
   onMoveToBin: (item: FileItem) => Promise<void>;
+  onBulkMoveToBin: (ids: string[]) => Promise<void>;
+  onBulkStar: (ids: string[], starred: boolean) => Promise<void>;
   onRefresh: () => Promise<void>;
 }
 
-const INTERNAL_DRAG_MIME = "application/x-dshare-item-id";
+const INTERNAL_DRAG_MIME = "application/x-dshare-item-ids";
 
 function renderItemIcon(item: FileItem, large: boolean) {
   const cls = large ? "h-12 w-12" : "h-5 w-5 shrink-0";
@@ -85,19 +94,32 @@ export function FileManager({
   onCreateFolder,
   onDownload,
   onShare,
+  onRename,
+  onToggleStar,
   onMoveToBin,
+  onBulkMoveToBin,
+  onBulkStar,
   onRefresh,
 }: FileManagerProps) {
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [search, setSearch] = useState("");
+  const [onlyStarred, setOnlyStarred] = useState(false);
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [dropTargetId, setDropTargetId] = useState<string | null | "canvas">(null);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [renameTarget, setRenameTarget] = useState<FileItem | null>(null);
+  const [renameValue, setRenameValue] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const currentFolder = crumbs[crumbs.length - 1];
+
+  // Clear selection when folder changes
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [currentFolder.id]);
 
   useEffect(() => {
     if (!menu) return;
@@ -114,8 +136,8 @@ export function FileManager({
   }, [menu]);
 
   const openMenuAt = (item: FileItem, clientX: number, clientY: number) => {
-    const menuWidth = 190;
-    const menuHeight = item.is_folder ? 105 : 145;
+    const menuWidth = 195;
+    const menuHeight = item.is_folder ? 185 : 225;
     const x = Math.min(clientX, window.innerWidth - menuWidth - 12);
     const y = Math.min(clientY, window.innerHeight - menuHeight - 12);
     setMenu({ item, x: Math.max(8, x), y: Math.max(8, y) });
@@ -123,9 +145,29 @@ export function FileManager({
 
   const filteredFiles = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return files;
-    return files.filter((f) => f.name.toLowerCase().includes(q));
-  }, [files, search]);
+    return files.filter((f) => {
+      if (onlyStarred && !f.is_starred) return false;
+      if (q && !f.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [files, search, onlyStarred]);
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (filteredFiles.length > 0 && selectedIds.size === filteredFiles.length) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(filteredFiles.map((f) => f.id)));
+    }
+  };
 
   const queueUploads = async (
     fileList: FileList | File[],
@@ -160,12 +202,18 @@ export function FileManager({
     }
   };
 
-  const handleMoveItem = async (itemId: string, targetFolderId: string | null) => {
-    if (itemId === targetFolderId) return;
-    await apiFetch(`/files/${itemId}/move`, {
-      method: "PATCH",
-      body: JSON.stringify({ parent_folder_id: targetFolderId }),
-    });
+  const handleMoveItems = async (itemIds: string[], targetFolderId: string | null) => {
+    const validIds = itemIds.filter((id) => id !== targetFolderId);
+    if (validIds.length === 0) return;
+    await Promise.all(
+      validIds.map((id) =>
+        apiFetch(`/files/${id}/move`, {
+          method: "PATCH",
+          body: JSON.stringify({ parent_folder_id: targetFolderId }),
+        })
+      )
+    );
+    setSelectedIds(new Set());
     await onRefresh();
   };
 
@@ -178,9 +226,14 @@ export function FileManager({
     e.stopPropagation();
     setDropTargetId(null);
 
-    const movedItemId = e.dataTransfer.getData(INTERNAL_DRAG_MIME);
-    if (movedItemId) {
-      await handleMoveItem(movedItemId, targetFolderId);
+    const rawMoved = e.dataTransfer.getData(INTERNAL_DRAG_MIME);
+    if (rawMoved) {
+      try {
+        const ids = JSON.parse(rawMoved) as string[];
+        await handleMoveItems(ids, targetFolderId);
+      } catch {
+        // Ignore malformed drag payload
+      }
       return;
     }
 
@@ -196,6 +249,26 @@ export function FileManager({
     await onCreateFolder(trimmed);
     setNewFolderName("");
     setShowNewFolder(false);
+  };
+
+  const handleRenameSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renameTarget) return;
+    const trimmed = renameValue.trim();
+    if (!trimmed || trimmed === renameTarget.name) {
+      setRenameTarget(null);
+      return;
+    }
+    await onRename(renameTarget, trimmed);
+    setRenameTarget(null);
+  };
+
+  const startDrag = (e: React.DragEvent, item: FileItem) => {
+    const ids = selectedIds.has(item.id)
+      ? Array.from(selectedIds)
+      : [item.id];
+    e.dataTransfer.setData(INTERNAL_DRAG_MIME, JSON.stringify(ids));
+    e.dataTransfer.effectAllowed = "move";
   };
 
   return (
@@ -216,15 +289,9 @@ export function FileManager({
           : "border-slate-800"
       }`}
     >
-      {/* macOS Finder-style Toolbar */}
+      {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800 bg-slate-950/70 px-3 py-2.5 sm:px-4 sm:py-3">
         <div className="flex min-w-0 items-center gap-2">
-          <div className="hidden items-center gap-1.5 pr-2 md:flex" aria-hidden="true">
-            <span className="h-3 w-3 rounded-full bg-rose-500/80" />
-            <span className="h-3 w-3 rounded-full bg-amber-500/80" />
-            <span className="h-3 w-3 rounded-full bg-emerald-500/80" />
-          </div>
-
           <button
             type="button"
             disabled={crumbs.length <= 1}
@@ -281,7 +348,35 @@ export function FileManager({
             />
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setOnlyStarred((v) => !v)}
+              title="Filter Starred"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                onlyStarred
+                  ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
+                  : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Star className={`h-3.5 w-3.5 ${onlyStarred ? "fill-amber-400" : ""}`} />
+              <span className="hidden md:inline">Starred</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleSelectAll}
+              title="Select All"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            >
+              {filteredFiles.length > 0 && selectedIds.size === filteredFiles.length ? (
+                <CheckSquare className="h-3.5 w-3.5 text-sky-400" />
+              ) : (
+                <Square className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden md:inline">Select</span>
+            </button>
+
             <div className="flex rounded-lg border border-slate-800 bg-slate-900 p-0.5">
               <button
                 type="button"
@@ -341,6 +436,43 @@ export function FileManager({
         </div>
       </div>
 
+      {/* Bulk Action Bar */}
+      {selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-500/30 bg-sky-500/10 px-4 py-2">
+          <span className="text-xs font-semibold text-sky-200">
+            {selectedIds.size} selected (drag any selected item onto a folder to move all)
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void onBulkStar(Array.from(selectedIds), true)}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
+            >
+              <Star className="h-3.5 w-3.5" /> Star
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const ids = Array.from(selectedIds);
+                setSelectedIds(new Set());
+                void onBulkMoveToBin(ids);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-500"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Move to Bin
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              aria-label="Clear selection"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Inline New Folder Bar */}
       {showNewFolder && (
         <form
@@ -365,6 +497,37 @@ export function FileManager({
           <button
             type="button"
             onClick={() => setShowNewFolder(false)}
+            className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+          >
+            Cancel
+          </button>
+        </form>
+      )}
+
+      {/* Inline Rename Bar */}
+      {renameTarget && (
+        <form
+          onSubmit={handleRenameSubmit}
+          className="flex items-center gap-2 border-b border-sky-500/30 bg-slate-950/60 px-4 py-2.5"
+        >
+          <Pencil className="h-4 w-4 text-sky-400" />
+          <input
+            type="text"
+            autoFocus
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            placeholder="New name..."
+            className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            onClick={() => setRenameTarget(null)}
             className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
           >
             Cancel
@@ -411,7 +574,11 @@ export function FileManager({
           <div className="flex h-full min-h-[260px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 text-center">
             <UploadCloud className="h-10 w-10 text-slate-600" />
             <p className="mt-3 text-sm font-medium text-slate-300">
-              {search ? "No matching files or folders" : "Drag & drop files anywhere here"}
+              {onlyStarred
+                ? "No starred items in this folder"
+                : search
+                ? "No matching files or folders"
+                : "Drag & drop files anywhere here"}
             </p>
             <p className="mt-1 text-xs text-slate-500">
               Right-click or tap ⋮ on any item for options
@@ -421,14 +588,12 @@ export function FileManager({
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8">
             {filteredFiles.map((item) => {
               const isDropTarget = item.is_folder && dropTargetId === item.id;
+              const isSelected = selectedIds.has(item.id);
               return (
                 <div
                   key={item.id}
                   draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData(INTERNAL_DRAG_MIME, item.id);
-                    e.dataTransfer.effectAllowed = "move";
-                  }}
+                  onDragStart={(e) => startDrag(e, item)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -452,13 +617,36 @@ export function FileManager({
                     if (!item.is_folder) return;
                     void handleDropOnTarget(e, item.id, item.name);
                   }}
-                  className={`relative flex flex-col items-center rounded-xl border p-3.5 text-center transition-all select-none ${
+                  className={`group relative flex flex-col items-center rounded-xl border p-3.5 text-center transition-all select-none ${
                     isDropTarget
                       ? "border-sky-400 bg-sky-500/15 ring-2 ring-sky-400/40"
+                      : isSelected
+                      ? "border-sky-500 bg-sky-500/10 ring-1 ring-sky-500/40"
                       : "border-slate-800/80 bg-slate-950/40 hover:border-slate-700 hover:bg-slate-800/50"
                   }`}
                 >
-                  {/* Three-dot Menu Button (safe, always accessible on mobile) */}
+                  {/* Checkbox (Top-Left) */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleSelect(item.id);
+                    }}
+                    aria-label={`Select ${item.name}`}
+                    className={`absolute left-1.5 top-1.5 rounded-lg p-1.5 transition-opacity ${
+                      isSelected
+                        ? "opacity-100 text-sky-400"
+                        : "opacity-60 hover:opacity-100 text-slate-500 sm:opacity-0 sm:group-hover:opacity-100"
+                    }`}
+                  >
+                    {isSelected ? (
+                      <CheckSquare className="h-4 w-4" />
+                    ) : (
+                      <Square className="h-4 w-4" />
+                    )}
+                  </button>
+
+                  {/* Three-dot Menu Button (Top-Right) */}
                   <button
                     type="button"
                     onClick={(e) => {
@@ -477,9 +665,14 @@ export function FileManager({
                     onClick={() => {
                       if (item.is_folder) onOpenFolder(item);
                     }}
-                    className="flex w-full flex-col items-center pt-2 focus:outline-none"
+                    className="flex w-full flex-col items-center pt-3 focus:outline-none"
                   >
-                    <div className="my-2">{renderItemIcon(item, true)}</div>
+                    <div className="relative my-2">
+                      {renderItemIcon(item, true)}
+                      {item.is_starred && (
+                        <Star className="absolute -bottom-1 -right-1 h-4 w-4 fill-amber-400 text-amber-400" />
+                      )}
+                    </div>
                     <p className="mt-1 w-full truncate text-xs font-medium text-slate-100">
                       {item.name}
                     </p>
@@ -496,14 +689,12 @@ export function FileManager({
             <ul className="divide-y divide-slate-800">
               {filteredFiles.map((item) => {
                 const isDropTarget = item.is_folder && dropTargetId === item.id;
+                const isSelected = selectedIds.has(item.id);
                 return (
                   <li
                     key={item.id}
                     draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData(INTERNAL_DRAG_MIME, item.id);
-                      e.dataTransfer.effectAllowed = "move";
-                    }}
+                    onDragStart={(e) => startDrag(e, item)}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -524,15 +715,31 @@ export function FileManager({
                       if (!item.is_folder) return;
                       void handleDropOnTarget(e, item.id, item.name);
                     }}
-                    className={`flex items-center justify-between gap-4 px-4 py-2.5 transition-colors select-none ${
+                    className={`flex items-center justify-between gap-3 px-3 py-2.5 transition-colors select-none sm:px-4 ${
                       isDropTarget
                         ? "bg-sky-500/15 ring-1 ring-inset ring-sky-400"
+                        : isSelected
+                        ? "bg-sky-500/10"
                         : "hover:bg-slate-800/40"
                     }`}
                   >
                     <div className="flex min-w-0 items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => toggleSelect(item.id)}
+                        aria-label={`Select ${item.name}`}
+                        className={isSelected ? "text-sky-400" : "text-slate-500 hover:text-slate-300"}
+                      >
+                        {isSelected ? (
+                          <CheckSquare className="h-4 w-4" />
+                        ) : (
+                          <Square className="h-4 w-4" />
+                        )}
+                      </button>
+
                       {renderItemIcon(item, false)}
-                      <div className="min-w-0">
+
+                      <div className="flex min-w-0 items-center gap-1.5">
                         {item.is_folder ? (
                           <button
                             type="button"
@@ -545,6 +752,9 @@ export function FileManager({
                           <p className="truncate text-sm font-medium text-slate-100">
                             {item.name}
                           </p>
+                        )}
+                        {item.is_starred && (
+                          <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-400" />
                         )}
                       </div>
                     </div>
@@ -620,6 +830,35 @@ export function FileManager({
               </button>
             </>
           )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
+              void onToggleStar(target);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Star
+              className={`h-4 w-4 text-amber-400 ${
+                menu.item.is_starred ? "fill-amber-400" : ""
+              }`}
+            />
+            {menu.item.is_starred ? "Unstar" : "Add Star"}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setRenameTarget(menu.item);
+              setRenameValue(menu.item.name);
+              setMenu(null);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Pencil className="h-4 w-4 text-slate-300" /> Rename
+          </button>
           <div className="my-1 border-t border-slate-800" />
           <button
             type="button"

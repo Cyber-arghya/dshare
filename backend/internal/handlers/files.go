@@ -29,6 +29,14 @@ type moveFileRequest struct {
 	ParentFolderID *string `json:"parent_folder_id"`
 }
 
+type renameFileRequest struct {
+	Name string `json:"name"`
+}
+
+type starFileRequest struct {
+	Starred bool `json:"starred"`
+}
+
 type uploadInitRequest struct {
 	Name           string  `json:"name"`
 	MimeType       string  `json:"mime_type"`
@@ -341,6 +349,60 @@ func (h *FileHandler) MoveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "moved"})
+}
+
+// RenameFile renames an owned file or folder in both Google Drive and PostgreSQL.
+func (h *FileHandler) RenameFile(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	fileID := chi.URLParam(r, "id")
+
+	var req renameFileRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	newName := strings.TrimSpace(req.Name)
+	if newName == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+
+	rec, err := h.Store.GetFileByID(r.Context(), fileID, uid)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "file not found")
+		return
+	}
+
+	if err := h.Drive.RenameFile(r.Context(), rec.DriveFileID, newName); err != nil {
+		writeError(w, http.StatusBadGateway, "failed to rename file in drive")
+		return
+	}
+	if err := h.Store.RenameFile(r.Context(), fileID, uid, newName); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update file name")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "renamed", "name": newName})
+}
+
+// ToggleStar marks or unmarks an owned file or folder as starred.
+func (h *FileHandler) ToggleStar(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	fileID := chi.URLParam(r, "id")
+
+	var req starFileRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := h.Store.SetFileStarred(r.Context(), fileID, uid, req.Starred); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "file not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to update star status")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "updated", "is_starred": req.Starred})
 }
 
 // DeleteFile moves a file to the Recycle Bin by default, or permanently deletes it when ?permanent=true.

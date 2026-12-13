@@ -61,6 +61,21 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      const state = e.state as { crumbs?: Crumb[] } | null;
+      const nextCrumbs =
+        state?.crumbs && state.crumbs.length > 0
+          ? state.crumbs
+          : [{ id: null, name: "My Vault" }];
+      setCrumbs(nextCrumbs);
+      const targetId = nextCrumbs[nextCrumbs.length - 1].id;
+      void loadFiles(targetId);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [loadFiles]);
+
+  useEffect(() => {
     const token = getToken();
     if (!token) {
       apiFetch<{ needs_setup: boolean; drive_configured: boolean }>("/setup/status")
@@ -110,13 +125,22 @@ export default function HomePage() {
   };
 
   const handleOpenFolder = async (folder: FileItem) => {
-    setCrumbs((prev) => [...prev, { id: folder.id, name: folder.name }]);
+    const nextCrumbs = [...crumbs, { id: folder.id, name: folder.name }];
+    setCrumbs(nextCrumbs);
+    window.history.pushState(
+      { crumbs: nextCrumbs },
+      "",
+      `?folder=${encodeURIComponent(folder.id)}`
+    );
     await loadFiles(folder.id);
   };
 
   const handleCrumbClick = async (index: number) => {
     const target = crumbs[index];
-    setCrumbs((prev) => prev.slice(0, index + 1));
+    const nextCrumbs = crumbs.slice(0, index + 1);
+    setCrumbs(nextCrumbs);
+    const url = target.id ? `?folder=${encodeURIComponent(target.id)}` : "/";
+    window.history.pushState({ crumbs: nextCrumbs }, "", url);
     await loadFiles(target.id);
   };
 
@@ -131,6 +155,39 @@ export default function HomePage() {
   const handleDelete = async (item: FileItem) => {
     await apiFetch(`/files/${item.id}`, { method: "DELETE" });
     await Promise.all([loadFiles(currentFolderId), refreshProfile()]);
+  };
+
+  const handleRename = async (item: FileItem, newName: string) => {
+    await apiFetch(`/files/${item.id}/rename`, {
+      method: "PATCH",
+      body: JSON.stringify({ name: newName }),
+    });
+    await loadFiles(currentFolderId);
+  };
+
+  const handleToggleStar = async (item: FileItem) => {
+    await apiFetch(`/files/${item.id}/star`, {
+      method: "PATCH",
+      body: JSON.stringify({ starred: !item.is_starred }),
+    });
+    await loadFiles(currentFolderId);
+  };
+
+  const handleBulkMoveToBin = async (ids: string[]) => {
+    await Promise.all(ids.map((id) => apiFetch(`/files/${id}`, { method: "DELETE" })));
+    await Promise.all([loadFiles(currentFolderId), refreshProfile()]);
+  };
+
+  const handleBulkStar = async (ids: string[], starred: boolean) => {
+    await Promise.all(
+      ids.map((id) =>
+        apiFetch(`/files/${id}/star`, {
+          method: "PATCH",
+          body: JSON.stringify({ starred }),
+        })
+      )
+    );
+    await loadFiles(currentFolderId);
   };
 
   const handleDownload = async (item: FileItem) => {
@@ -271,90 +328,92 @@ export default function HomePage() {
   );
 
   return (
-    <main className="flex min-h-screen w-full flex-col gap-3 p-2.5 sm:gap-4 sm:p-5">
-      {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900 px-4 py-3">
-        <div className="flex items-center gap-3">
-          <div className="rounded-xl bg-sky-500/10 p-2 text-sky-400">
-            <HardDrive className="h-5 w-5" />
+    <main className="flex min-h-screen w-full flex-col gap-3 p-2.5 sm:p-4">
+      {/* Header with integrated Quota Bar */}
+      <header className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="flex items-center gap-3">
+            <div className="rounded-xl bg-sky-500/10 p-2 text-sky-400">
+              <HardDrive className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-sm font-bold text-slate-100 sm:text-base">Dshare Private Vault</h1>
+              <p className="truncate text-[11px] text-slate-400 sm:text-xs">
+                {user.email} · {formatBytes(user.storage_used_bytes)} /{" "}
+                {formatBytes(user.storage_quota_bytes)} ({usedPercent}%)
+              </p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <h1 className="text-sm font-bold text-slate-100 sm:text-base">Dshare Private Vault</h1>
-            <p className="truncate text-[11px] text-slate-400 sm:text-xs">
-              {user.email} · {formatBytes(user.storage_used_bytes)} /{" "}
-              {formatBytes(user.storage_quota_bytes)} ({usedPercent}%)
-            </p>
-          </div>
-        </div>
 
-        <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
-          <div className="flex flex-1 overflow-x-auto rounded-lg border border-slate-700 bg-slate-950 p-0.5 sm:flex-initial">
-            <button
-              type="button"
-              onClick={() => setActiveTab("vault")}
-              className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${
-                activeTab === "vault"
-                  ? "bg-slate-800 text-white"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              My Vault
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("shares")}
-              className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${
-                activeTab === "shares"
-                  ? "bg-slate-800 text-white"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              My Shares
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("bin")}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
-                activeTab === "bin"
-                  ? "bg-rose-600/80 text-white"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Trash2 className="h-3.5 w-3.5" /> Bin
-            </button>
-            {user.role === "admin" && (
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
+            <div className="flex flex-1 overflow-x-auto rounded-lg border border-slate-700 bg-slate-950 p-0.5 sm:flex-initial">
               <button
                 type="button"
-                onClick={() => setActiveTab("admin")}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
-                  activeTab === "admin"
-                    ? "bg-amber-600 text-white"
+                onClick={() => setActiveTab("vault")}
+                className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${
+                  activeTab === "vault"
+                    ? "bg-slate-800 text-white"
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
-                <Shield className="h-3.5 w-3.5" /> Admin
+                My Vault
               </button>
-            )}
-          </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab("shares")}
+                className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${
+                  activeTab === "shares"
+                    ? "bg-slate-800 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                My Shares
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("bin")}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
+                  activeTab === "bin"
+                    ? "bg-rose-600/80 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Bin
+              </button>
+              {user.role === "admin" && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("admin")}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
+                    activeTab === "admin"
+                      ? "bg-amber-600 text-white"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Shield className="h-3.5 w-3.5" /> Admin
+                </button>
+              )}
+            </div>
 
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Sign Out</span>
-          </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Integrated Quota Progress Edge */}
+        <div className="h-1 w-full bg-slate-800">
+          <div
+            className="h-full bg-sky-500 transition-all duration-300"
+            style={{ width: `${usedPercent}%` }}
+          />
         </div>
       </header>
-
-      {/* Quota Bar */}
-      <div className="h-1.5 w-full shrink-0 overflow-hidden rounded-full bg-slate-800">
-        <div
-          className="h-full bg-sky-500 transition-all duration-300"
-          style={{ width: `${usedPercent}%` }}
-        />
-      </div>
 
       {user.role === "admin" && activeTab === "admin" ? (
         <AdminConsole currentAdminId={user.id} />
@@ -376,7 +435,11 @@ export default function HomePage() {
           onCreateFolder={handleCreateFolder}
           onDownload={handleDownload}
           onShare={setShareTarget}
+          onRename={handleRename}
+          onToggleStar={handleToggleStar}
           onMoveToBin={handleDelete}
+          onBulkMoveToBin={handleBulkMoveToBin}
+          onBulkStar={handleBulkStar}
           onRefresh={async () => {
             await Promise.all([loadFiles(currentFolderId), refreshProfile()]);
           }}

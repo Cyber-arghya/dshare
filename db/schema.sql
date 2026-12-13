@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS files (
     size_bytes BIGINT NOT NULL DEFAULT 0 CHECK (size_bytes >= 0),
     file_hash VARCHAR(64),
     is_photo BOOLEAN NOT NULL DEFAULT FALSE,
+    is_starred BOOLEAN NOT NULL DEFAULT FALSE,
     source_gmail VARCHAR(255),
     trashed_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL

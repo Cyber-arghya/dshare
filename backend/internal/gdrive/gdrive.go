@@ -33,6 +33,7 @@ type DriveClient interface {
 	InitResumableUpload(ctx context.Context, name, mimeType string, sizeBytes int64, parentID, origin string) (string, error)
 	GetFileMetadata(ctx context.Context, driveFileID string) (*DriveFileMetadata, error)
 	MoveFile(ctx context.Context, driveFileID, oldParentID, newParentID string) error
+	RenameFile(ctx context.Context, driveFileID, newName string) error
 	DeleteFile(ctx context.Context, driveFileID string) error
 	OpenDownloadStream(ctx context.Context, driveFileID, rangeHeader string) (*http.Response, error)
 }
@@ -394,6 +395,38 @@ func (g *GoogleDriveManager) MoveFile(ctx context.Context, driveFileID, oldParen
 	if res.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
 		return fmt.Errorf("move file failed (%d): %s", res.StatusCode, string(errBody))
+	}
+	return nil
+}
+
+// RenameFile updates a file or folder's name in Google Drive.
+func (g *GoogleDriveManager) RenameFile(ctx context.Context, driveFileID, newName string) error {
+	token, err := g.getAccessToken(ctx)
+	if err != nil {
+		return err
+	}
+
+	bodyBytes, err := json.Marshal(map[string]string{"name": newName})
+	if err != nil {
+		return err
+	}
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s", url.PathEscape(driveFileID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	res, err := g.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
+		return fmt.Errorf("rename file failed (%d): %s", res.StatusCode, string(errBody))
 	}
 	return nil
 }
