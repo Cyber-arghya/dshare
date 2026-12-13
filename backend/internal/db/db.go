@@ -60,8 +60,9 @@ type FileRecord struct {
 	IsFolder       bool      `json:"is_folder"`
 	SizeBytes      int64     `json:"size_bytes"`
 	FileHash       *string   `json:"file_hash,omitempty"`
-	IsPhoto        bool      `json:"is_photo"`
-	CreatedAt      time.Time `json:"created_at"`
+	IsPhoto        bool       `json:"is_photo"`
+	TrashedAt      *time.Time `json:"trashed_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 // ShareLink represents a shareable public link with optional password and expiry.
@@ -115,12 +116,16 @@ type Store interface {
 	DeleteUser(ctx context.Context, userID string) (string, error)
 	GetSystemStats(ctx context.Context) (*SystemStats, error)
 	ListFiles(ctx context.Context, userID string, parentFolderID *string) ([]FileRecord, error)
+	ListTrashedFiles(ctx context.Context, userID string) ([]FileRecord, error)
 	GetFileByID(ctx context.Context, fileID, userID string) (*FileRecord, error)
 	GetFolderDriveID(ctx context.Context, folderID, userID string) (string, error)
 	FindFileByHash(ctx context.Context, userID, fileHash string) (*FileRecord, error)
 	CreateFolderRecord(ctx context.Context, userID string, parentFolderID *string, driveFileID, name string) (*FileRecord, error)
 	InsertFileAndIncrementUsage(ctx context.Context, rec FileRecord) (*FileRecord, error)
 	MoveFile(ctx context.Context, fileID, userID string, newParentID *string) error
+	TrashFile(ctx context.Context, fileID, userID string) error
+	RestoreFile(ctx context.Context, fileID, userID string) error
+	EmptyTrash(ctx context.Context, userID string) ([]string, error)
 	DeleteFileAndDecrementUsage(ctx context.Context, fileID, userID string) (string, error)
 	CreateShareLink(ctx context.Context, link ShareLink) (*ShareLink, error)
 	GetShareLinkByToken(ctx context.Context, token string) (*ShareLinkWithFile, error)
@@ -400,15 +405,15 @@ func (s *PgStore) ListFiles(ctx context.Context, userID string, parentFolderID *
 	var err error
 	if parentFolderID == nil {
 		rows, err = s.pool.Query(ctx,
-			`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, created_at
-			 FROM files WHERE user_id = $1 AND parent_folder_id IS NULL
+			`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, trashed_at, created_at
+			 FROM files WHERE user_id = $1 AND parent_folder_id IS NULL AND trashed_at IS NULL
 			 ORDER BY is_folder DESC, created_at DESC`,
 			userID,
 		)
 	} else {
 		rows, err = s.pool.Query(ctx,
-			`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, created_at
-			 FROM files WHERE user_id = $1 AND parent_folder_id = $2
+			`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, trashed_at, created_at
+			 FROM files WHERE user_id = $1 AND parent_folder_id = $2 AND trashed_at IS NULL
 			 ORDER BY is_folder DESC, created_at DESC`,
 			userID, *parentFolderID,
 		)
@@ -421,7 +426,30 @@ func (s *PgStore) ListFiles(ctx context.Context, userID string, parentFolderID *
 	var result []FileRecord
 	for rows.Next() {
 		var f FileRecord
-		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.CreatedAt); err != nil {
+		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.TrashedAt, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		result = append(result, f)
+	}
+	return result, rows.Err()
+}
+
+func (s *PgStore) ListTrashedFiles(ctx context.Context, userID string) ([]FileRecord, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, trashed_at, created_at
+		 FROM files WHERE user_id = $1 AND trashed_at IS NOT NULL
+		 ORDER BY trashed_at DESC`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []FileRecord
+	for rows.Next() {
+		var f FileRecord
+		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.TrashedAt, &f.CreatedAt); err != nil {
 			return nil, err
 		}
 		result = append(result, f)
@@ -531,6 +559,82 @@ func (s *PgStore) MoveFile(ctx context.Context, fileID, userID string, newParent
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *PgStore) TrashFile(ctx context.Context, fileID, userID string) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE files SET trashed_at = TIMEZONE('utc', NOW()) WHERE id = $1 AND user_id = $2 AND trashed_at IS NULL`,
+		fileID, userID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) RestoreFile(ctx context.Context, fileID, userID string) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE files SET trashed_at = NULL WHERE id = $1 AND user_id = $2 AND trashed_at IS NOT NULL`,
+		fileID, userID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) EmptyTrash(ctx context.Context, userID string) ([]string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx,
+		`DELETE FROM files WHERE user_id = $1 AND trashed_at IS NOT NULL RETURNING drive_file_id, size_bytes`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var driveIDs []string
+	var totalFreed int64
+	for rows.Next() {
+		var did string
+		var sz int64
+		if err := rows.Scan(&did, &sz); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		driveIDs = append(driveIDs, did)
+		totalFreed += sz
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if totalFreed > 0 {
+		_, err = tx.Exec(ctx,
+			`UPDATE users SET storage_used_bytes = GREATEST(0, storage_used_bytes - $1) WHERE id = $2`,
+			totalFreed, userID,
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return driveIDs, nil
 }
 
 func (s *PgStore) DeleteFileAndDecrementUsage(ctx context.Context, fileID, userID string) (string, error) {

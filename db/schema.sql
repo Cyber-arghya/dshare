@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS files (
     file_hash VARCHAR(64),
     is_photo BOOLEAN NOT NULL DEFAULT FALSE,
     source_gmail VARCHAR(255),
+    trashed_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 

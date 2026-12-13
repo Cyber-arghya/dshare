@@ -140,6 +140,29 @@ func (m *mockStore) InsertFileAndIncrementUsage(ctx context.Context, rec db.File
 	m.users[rec.UserID].StorageUsedBytes += rec.SizeBytes
 	return &rec, nil
 }
+func (m *mockStore) ListTrashedFiles(ctx context.Context, userID string) ([]db.FileRecord, error) {
+	return nil, nil
+}
+func (m *mockStore) TrashFile(ctx context.Context, fileID, userID string) error {
+	f, ok := m.files[fileID]
+	if !ok || f.UserID != userID {
+		return db.ErrNotFound
+	}
+	now := time.Now().UTC()
+	f.TrashedAt = &now
+	return nil
+}
+func (m *mockStore) RestoreFile(ctx context.Context, fileID, userID string) error {
+	f, ok := m.files[fileID]
+	if !ok || f.UserID != userID || f.TrashedAt == nil {
+		return db.ErrNotFound
+	}
+	f.TrashedAt = nil
+	return nil
+}
+func (m *mockStore) EmptyTrash(ctx context.Context, userID string) ([]string, error) {
+	return nil, nil
+}
 func (m *mockStore) MoveFile(ctx context.Context, fileID, userID string, newParentID *string) error {
 	f, ok := m.files[fileID]
 	if !ok || f.UserID != userID {

@@ -6,6 +6,7 @@ import {
   LogOut,
   Shield,
   ShieldCheck,
+  Trash2,
 } from "lucide-react";
 import {
   API_BASE,
@@ -17,6 +18,7 @@ import {
   User,
 } from "@/lib/api";
 import { AdminConsole } from "@/components/AdminConsole";
+import { BinPanel } from "@/components/BinPanel";
 import { Crumb, FileManager } from "@/components/FileManager";
 import { MySharesPanel } from "@/components/MySharesPanel";
 import { SetupWizard } from "@/components/SetupWizard";
@@ -34,7 +36,7 @@ export default function HomePage() {
     needs_setup: boolean;
     drive_configured: boolean;
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<"vault" | "shares" | "admin">("vault");
+  const [activeTab, setActiveTab] = useState<"vault" | "shares" | "bin" | "admin">("vault");
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -127,7 +129,6 @@ export default function HomePage() {
   };
 
   const handleDelete = async (item: FileItem) => {
-    if (!confirm(`Delete "${item.name}" permanently?`)) return;
     await apiFetch(`/files/${item.id}`, { method: "DELETE" });
     await Promise.all([loadFiles(currentFolderId), refreshProfile()]);
   };
@@ -270,28 +271,28 @@ export default function HomePage() {
   );
 
   return (
-    <main className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6">
+    <main className="flex min-h-screen w-full flex-col gap-3 p-2.5 sm:gap-4 sm:p-5">
       {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900 p-4">
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900 px-4 py-3">
         <div className="flex items-center gap-3">
-          <div className="rounded-xl bg-sky-500/10 p-2.5 text-sky-400">
+          <div className="rounded-xl bg-sky-500/10 p-2 text-sky-400">
             <HardDrive className="h-5 w-5" />
           </div>
-          <div>
-            <h1 className="text-base font-bold text-slate-100">Dshare Private Vault</h1>
-            <p className="text-xs text-slate-400">
+          <div className="min-w-0">
+            <h1 className="text-sm font-bold text-slate-100 sm:text-base">Dshare Private Vault</h1>
+            <p className="truncate text-[11px] text-slate-400 sm:text-xs">
               {user.email} · {formatBytes(user.storage_used_bytes)} /{" "}
               {formatBytes(user.storage_quota_bytes)} ({usedPercent}%)
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
+          <div className="flex flex-1 overflow-x-auto rounded-lg border border-slate-700 bg-slate-950 p-0.5 sm:flex-initial">
             <button
               type="button"
               onClick={() => setActiveTab("vault")}
-              className={`rounded-md px-3 py-1 text-xs font-medium ${
+              className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${
                 activeTab === "vault"
                   ? "bg-slate-800 text-white"
                   : "text-slate-400 hover:text-slate-200"
@@ -302,7 +303,7 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setActiveTab("shares")}
-              className={`rounded-md px-3 py-1 text-xs font-medium ${
+              className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${
                 activeTab === "shares"
                   ? "bg-slate-800 text-white"
                   : "text-slate-400 hover:text-slate-200"
@@ -310,17 +311,28 @@ export default function HomePage() {
             >
               My Shares
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("bin")}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
+                activeTab === "bin"
+                  ? "bg-rose-600/80 text-white"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Bin
+            </button>
             {user.role === "admin" && (
               <button
                 type="button"
                 onClick={() => setActiveTab("admin")}
-                className={`inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs font-medium ${
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
                   activeTab === "admin"
                     ? "bg-amber-600 text-white"
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
-                <Shield className="h-3.5 w-3.5" /> Admin Console
+                <Shield className="h-3.5 w-3.5" /> Admin
               </button>
             )}
           </div>
@@ -328,15 +340,16 @@ export default function HomePage() {
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
           >
-            <LogOut className="h-3.5 w-3.5" /> Sign Out
+            <LogOut className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Sign Out</span>
           </button>
         </div>
       </header>
 
       {/* Quota Bar */}
-      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+      <div className="h-1.5 w-full shrink-0 overflow-hidden rounded-full bg-slate-800">
         <div
           className="h-full bg-sky-500 transition-all duration-300"
           style={{ width: `${usedPercent}%` }}
@@ -347,6 +360,13 @@ export default function HomePage() {
         <AdminConsole currentAdminId={user.id} />
       ) : activeTab === "shares" ? (
         <MySharesPanel />
+      ) : activeTab === "bin" ? (
+        <BinPanel
+          onChanged={() => {
+            void loadFiles(currentFolderId);
+            void refreshProfile();
+          }}
+        />
       ) : (
         <FileManager
           files={files}
@@ -356,7 +376,7 @@ export default function HomePage() {
           onCreateFolder={handleCreateFolder}
           onDownload={handleDownload}
           onShare={setShareTarget}
-          onDelete={handleDelete}
+          onMoveToBin={handleDelete}
           onRefresh={async () => {
             await Promise.all([loadFiles(currentFolderId), refreshProfile()]);
           }}

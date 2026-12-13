@@ -104,12 +104,15 @@ func main() {
 		r.Get("/auth/me", authHandler.Me)
 
 		r.Get("/files", fileHandler.ListFiles)
+		r.Get("/files/trash", fileHandler.ListTrash)
+		r.Delete("/files/trash", fileHandler.EmptyTrash)
 		r.Post("/files/folders", fileHandler.CreateFolder)
 		r.Get("/files/check-hash/{hash}", fileHandler.CheckHash)
 		r.Post("/files/upload-init", fileHandler.UploadInit)
 		r.Post("/files/upload-complete", fileHandler.UploadComplete)
 		r.Get("/files/{id}/download", fileHandler.DownloadFile)
 		r.Patch("/files/{id}/move", fileHandler.MoveFile)
+		r.Post("/files/{id}/restore", fileHandler.RestoreFile)
 		r.Delete("/files/{id}", fileHandler.DeleteFile)
 
 		r.Get("/share", shareHandler.ListMyShares)

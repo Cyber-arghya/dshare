@@ -343,10 +343,24 @@ func (h *FileHandler) MoveFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "moved"})
 }
 
-// DeleteFile deletes a file from PostgreSQL and Google Drive and refunds user quota.
+// DeleteFile moves a file to the Recycle Bin by default, or permanently deletes it when ?permanent=true.
 func (h *FileHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	uid, _ := UserIDFromContext(r.Context())
 	fileID := chi.URLParam(r, "id")
+
+	if r.URL.Query().Get("permanent") != "true" {
+		err := h.Store.TrashFile(r.Context(), fileID, uid)
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "file not found")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to move file to bin")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "trashed"})
+		return
+	}
 
 	driveFileID, err := h.Store.DeleteFileAndDecrementUsage(r.Context(), fileID, uid)
 	if errors.Is(err, db.ErrNotFound) {
@@ -364,6 +378,51 @@ func (h *FileHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// ListTrash returns all soft-deleted files and folders in the user's Recycle Bin.
+func (h *FileHandler) ListTrash(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	items, err := h.Store.ListTrashedFiles(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list bin")
+		return
+	}
+	if items == nil {
+		items = []db.FileRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": items})
+}
+
+// RestoreFile restores a soft-deleted file or folder from the Recycle Bin.
+func (h *FileHandler) RestoreFile(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	fileID := chi.URLParam(r, "id")
+
+	err := h.Store.RestoreFile(r.Context(), fileID, uid)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "file not found in bin")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to restore file")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "restored"})
+}
+
+// EmptyTrash permanently deletes all items in the user's Recycle Bin.
+func (h *FileHandler) EmptyTrash(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	driveIDs, err := h.Store.EmptyTrash(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to empty bin")
+		return
+	}
+	for _, did := range driveIDs {
+		_ = h.Drive.DeleteFile(r.Context(), did)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "emptied", "deleted_count": len(driveIDs)})
 }
 
 func streamDriveResponse(w http.ResponseWriter, resp *http.Response, fileName, fallbackMime string) {
