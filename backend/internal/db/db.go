@@ -85,6 +85,18 @@ type ShareLinkWithFile struct {
 	IsFolder    bool
 }
 
+// ShareLinkItem represents an active share link owned by a user for management UI.
+type ShareLinkItem struct {
+	ID                string     `json:"id"`
+	FileID            string     `json:"file_id"`
+	FileName          string     `json:"file_name"`
+	SizeBytes         int64      `json:"size_bytes"`
+	ShortToken        string     `json:"short_token"`
+	PasswordProtected bool       `json:"password_protected"`
+	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+}
+
 // Store defines the persistence operations required by HTTP handlers.
 type Store interface {
 	GetSetting(ctx context.Context, key string) (string, error)
@@ -111,6 +123,8 @@ type Store interface {
 	DeleteFileAndDecrementUsage(ctx context.Context, fileID, userID string) (string, error)
 	CreateShareLink(ctx context.Context, link ShareLink) (*ShareLink, error)
 	GetShareLinkByToken(ctx context.Context, token string) (*ShareLinkWithFile, error)
+	ListUserShareLinks(ctx context.Context, userID string) ([]ShareLinkItem, error)
+	DeleteShareLink(ctx context.Context, shareID, userID string) error
 }
 
 // PgStore implements Store backed by PostgreSQL (Supabase).
@@ -574,4 +588,40 @@ func (s *PgStore) GetShareLinkByToken(ctx context.Context, token string) (*Share
 		return nil, err
 	}
 	return &res, nil
+}
+
+func (s *PgStore) ListUserShareLinks(ctx context.Context, userID string) ([]ShareLinkItem, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT s.id, s.file_id, f.name, f.size_bytes, s.short_token, (s.password_hash IS NOT NULL), s.expires_at, s.created_at
+		 FROM shared_links s
+		 JOIN files f ON f.id = s.file_id
+		 WHERE s.user_id = $1 AND (s.expires_at IS NULL OR s.expires_at > TIMEZONE('utc', NOW()))
+		 ORDER BY s.created_at DESC`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []ShareLinkItem
+	for rows.Next() {
+		var item ShareLinkItem
+		if err := rows.Scan(&item.ID, &item.FileID, &item.FileName, &item.SizeBytes, &item.ShortToken, &item.PasswordProtected, &item.ExpiresAt, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (s *PgStore) DeleteShareLink(ctx context.Context, shareID, userID string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM shared_links WHERE id = $1 AND user_id = $2`, shareID, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

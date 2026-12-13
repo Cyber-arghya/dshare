@@ -111,7 +111,9 @@ func main() {
 		r.Get("/files/{id}/download", fileHandler.DownloadFile)
 		r.Delete("/files/{id}", fileHandler.DeleteFile)
 
+		r.Get("/share", shareHandler.ListMyShares)
 		r.Post("/share", shareHandler.CreateShareLink)
+		r.Delete("/share/{id}", shareHandler.RevokeMyShare)
 
 		// Admin-only routes
 		r.Group(func(r chi.Router) {

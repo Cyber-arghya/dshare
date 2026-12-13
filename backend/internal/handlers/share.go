@@ -77,10 +77,41 @@ func (h *ShareHandler) CreateShareLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":                 link.ID,
 		"short_token":        link.ShortToken,
 		"password_protected": link.PasswordHash != nil,
 		"expires_at":         link.ExpiresAt,
 	})
+}
+
+// ListMyShares returns all active share links created by the authenticated user.
+func (h *ShareHandler) ListMyShares(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	items, err := h.Store.ListUserShareLinks(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list share links")
+		return
+	}
+	if items == nil {
+		items = []db.ShareLinkItem{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"shares": items})
+}
+
+// RevokeMyShare deletes a share link owned by the authenticated user.
+func (h *ShareHandler) RevokeMyShare(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	shareID := chi.URLParam(r, "id")
+	err := h.Store.DeleteShareLink(r.Context(), shareID, uid)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "share link not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to revoke share link")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }
 
 // GetShareInfo returns public metadata for a share token without exposing internal IDs.

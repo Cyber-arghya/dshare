@@ -162,6 +162,33 @@ func (m *mockStore) GetShareLinkByToken(ctx context.Context, token string) (*db.
 	}
 	return s, nil
 }
+func (m *mockStore) ListUserShareLinks(ctx context.Context, userID string) ([]db.ShareLinkItem, error) {
+	var out []db.ShareLinkItem
+	for _, s := range m.shares {
+		if s.Link.UserID == userID {
+			out = append(out, db.ShareLinkItem{
+				ID:                s.Link.ID,
+				FileID:            s.Link.FileID,
+				FileName:          s.FileName,
+				SizeBytes:         s.SizeBytes,
+				ShortToken:        s.Link.ShortToken,
+				PasswordProtected: s.Link.PasswordHash != nil,
+				ExpiresAt:         s.Link.ExpiresAt,
+				CreatedAt:         s.Link.CreatedAt,
+			})
+		}
+	}
+	return out, nil
+}
+func (m *mockStore) DeleteShareLink(ctx context.Context, shareID, userID string) error {
+	for tok, s := range m.shares {
+		if s.Link.ID == shareID && s.Link.UserID == userID {
+			delete(m.shares, tok)
+			return nil
+		}
+	}
+	return db.ErrNotFound
+}
 
 type mockDrive struct {
 	lastOrigin string
@@ -364,5 +391,45 @@ func TestAdminUserManagementAndSelfProtection(t *testing.T) {
 	}
 	if store.users["user-1"].StorageQuotaBytes != 500 || store.users["user-1"].IsActive {
 		t.Fatalf("expected user-1 updated, got %+v", store.users["user-1"])
+	}
+}
+
+func TestUserListAndRevokeOwnShareLink(t *testing.T) {
+	store := newMockStore()
+	store.shares["tok-u1"] = &db.ShareLinkWithFile{
+		Link:     db.ShareLink{ID: "s-1", FileID: "f-1", UserID: "u1", ShortToken: "tok-u1"},
+		FileName: "notes.pdf",
+	}
+
+	h := &ShareHandler{Store: store, Drive: &mockDrive{}}
+	r := chi.NewRouter()
+	r.Get("/share", h.ListMyShares)
+	r.Delete("/share/{id}", h.RevokeMyShare)
+
+	// User u1 lists their share links
+	req := httptest.NewRequest(http.MethodGet, "/share", nil)
+	req = withAuthUser(req, "u1")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "tok-u1") {
+		t.Fatalf("expected u1 share link in list, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// User u2 cannot revoke u1's share link (IDOR protection)
+	req = httptest.NewRequest(http.MethodDelete, "/share/s-1", nil)
+	req = withAuthUser(req, "u2")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when u2 tries to revoke u1 share, got %d", w.Code)
+	}
+
+	// User u1 revokes their own share link
+	req = httptest.NewRequest(http.MethodDelete, "/share/s-1", nil)
+	req = withAuthUser(req, "u1")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 when u1 revokes own share, got %d", w.Code)
 	}
 }

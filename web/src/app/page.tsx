@@ -23,6 +23,7 @@ import {
   User,
 } from "@/lib/api";
 import { AdminConsole } from "@/components/AdminConsole";
+import { MySharesPanel } from "@/components/MySharesPanel";
 import { ResumableUploader } from "@/components/ResumableUploader";
 import { SetupWizard } from "@/components/SetupWizard";
 import { ShareDialog } from "@/components/ShareDialog";
@@ -39,7 +40,7 @@ export default function HomePage() {
     needs_setup: boolean;
     drive_configured: boolean;
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<"vault" | "admin">("vault");
+  const [activeTab, setActiveTab] = useState<"vault" | "shares" | "admin">("vault");
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -297,19 +298,30 @@ export default function HomePage() {
         </div>
 
         <div className="flex items-center gap-2">
-          {user.role === "admin" && (
-            <div className="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
-              <button
-                type="button"
-                onClick={() => setActiveTab("vault")}
-                className={`rounded-md px-3 py-1 text-xs font-medium ${
-                  activeTab === "vault"
-                    ? "bg-slate-800 text-white"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                My Vault
-              </button>
+          <div className="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab("vault")}
+              className={`rounded-md px-3 py-1 text-xs font-medium ${
+                activeTab === "vault"
+                  ? "bg-slate-800 text-white"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              My Vault
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("shares")}
+              className={`rounded-md px-3 py-1 text-xs font-medium ${
+                activeTab === "shares"
+                  ? "bg-slate-800 text-white"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              My Shares
+            </button>
+            {user.role === "admin" && (
               <button
                 type="button"
                 onClick={() => setActiveTab("admin")}
@@ -321,8 +333,8 @@ export default function HomePage() {
               >
                 <Shield className="h-3.5 w-3.5" /> Admin Console
               </button>
-            </div>
-          )}
+            )}
+          </div>
 
           <button
             type="button"
@@ -344,6 +356,8 @@ export default function HomePage() {
 
       {user.role === "admin" && activeTab === "admin" ? (
         <AdminConsole currentAdminId={user.id} />
+      ) : activeTab === "shares" ? (
+        <MySharesPanel />
       ) : (
         <>
           {/* Uploader */}
