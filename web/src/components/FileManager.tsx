@@ -660,6 +660,14 @@ export function FileManager({
                     <MoreVertical className="h-4 w-4" />
                   </button>
 
+                  {/* Star Badge (Bottom-Right Corner of Card) */}
+                  {item.is_starred && (
+                    <Star
+                      aria-label="Starred"
+                      className="pointer-events-none absolute bottom-2.5 right-2.5 h-3.5 w-3.5 fill-amber-400 text-amber-400"
+                    />
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {
@@ -667,12 +675,7 @@ export function FileManager({
                     }}
                     className="flex w-full flex-col items-center pt-3 focus:outline-none"
                   >
-                    <div className="relative my-2">
-                      {renderItemIcon(item, true)}
-                      {item.is_starred && (
-                        <Star className="absolute -bottom-1 -right-1 h-4 w-4 fill-amber-400 text-amber-400" />
-                      )}
-                    </div>
+                    <div className="my-2">{renderItemIcon(item, true)}</div>
                     <p className="mt-1 w-full truncate text-xs font-medium text-slate-100">
                       {item.name}
                     </p>

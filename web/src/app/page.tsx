@@ -6,6 +6,7 @@ import {
   LogOut,
   Shield,
   ShieldCheck,
+  Star,
   Trash2,
 } from "lucide-react";
 import {
@@ -23,6 +24,7 @@ import { Crumb, FileManager } from "@/components/FileManager";
 import { MySharesPanel } from "@/components/MySharesPanel";
 import { SetupWizard } from "@/components/SetupWizard";
 import { ShareDialog } from "@/components/ShareDialog";
+import { StarredPanel } from "@/components/StarredPanel";
 
 interface Crumb {
   id: string | null;
@@ -36,7 +38,7 @@ export default function HomePage() {
     needs_setup: boolean;
     drive_configured: boolean;
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<"vault" | "shares" | "bin" | "admin">("vault");
+  const [activeTab, setActiveTab] = useState<"vault" | "starred" | "shares" | "bin" | "admin">("vault");
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -360,6 +362,17 @@ export default function HomePage() {
               </button>
               <button
                 type="button"
+                onClick={() => setActiveTab("starred")}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
+                  activeTab === "starred"
+                    ? "bg-amber-500/20 text-amber-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Star className={`h-3.5 w-3.5 ${activeTab === "starred" ? "fill-amber-400" : ""}`} /> Starred
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveTab("shares")}
                 className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${
                   activeTab === "shares"
@@ -417,6 +430,16 @@ export default function HomePage() {
 
       {user.role === "admin" && activeTab === "admin" ? (
         <AdminConsole currentAdminId={user.id} />
+      ) : activeTab === "starred" ? (
+        <StarredPanel
+          onOpenFolder={(folder) => {
+            setActiveTab("vault");
+            void handleOpenFolder(folder);
+          }}
+          onDownload={handleDownload}
+          onShare={setShareTarget}
+          onChanged={() => void loadFiles(currentFolderId)}
+        />
       ) : activeTab === "shares" ? (
         <MySharesPanel />
       ) : activeTab === "bin" ? (

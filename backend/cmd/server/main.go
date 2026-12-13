@@ -104,6 +104,7 @@ func main() {
 		r.Get("/auth/me", authHandler.Me)
 
 		r.Get("/files", fileHandler.ListFiles)
+		r.Get("/files/starred", fileHandler.ListStarred)
 		r.Get("/files/trash", fileHandler.ListTrash)
 		r.Delete("/files/trash", fileHandler.EmptyTrash)
 		r.Post("/files/folders", fileHandler.CreateFolder)

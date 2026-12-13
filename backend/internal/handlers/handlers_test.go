@@ -140,6 +140,9 @@ func (m *mockStore) InsertFileAndIncrementUsage(ctx context.Context, rec db.File
 	m.users[rec.UserID].StorageUsedBytes += rec.SizeBytes
 	return &rec, nil
 }
+func (m *mockStore) ListStarredFiles(ctx context.Context, userID string) ([]db.FileRecord, error) {
+	return nil, nil
+}
 func (m *mockStore) ListTrashedFiles(ctx context.Context, userID string) ([]db.FileRecord, error) {
 	return nil, nil
 }

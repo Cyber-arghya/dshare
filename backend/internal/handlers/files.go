@@ -442,6 +442,20 @@ func (h *FileHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
+// ListStarred returns all non-trashed starred files and folders across the user's vault.
+func (h *FileHandler) ListStarred(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	items, err := h.Store.ListStarredFiles(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list starred items")
+		return
+	}
+	if items == nil {
+		items = []db.FileRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": items})
+}
+
 // ListTrash returns all soft-deleted files and folders in the user's Recycle Bin.
 func (h *FileHandler) ListTrash(w http.ResponseWriter, r *http.Request) {
 	uid, _ := UserIDFromContext(r.Context())
