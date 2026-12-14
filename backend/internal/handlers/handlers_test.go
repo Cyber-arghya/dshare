@@ -270,6 +270,9 @@ func (m *mockStore) IncrementMigrationProgress(ctx context.Context, jobID string
 func (m *mockStore) FinishMigrationJob(ctx context.Context, jobID, status string, lastCursor, errMsg *string) error {
 	return nil
 }
+func (m *mockStore) DeleteMigrationJob(ctx context.Context, jobID, userID string) error {
+	return nil
+}
 func (m *mockStore) SaveLinkedGmail(ctx context.Context, userID, email, refreshToken string) (*db.LinkedGmail, error) {
 	return &db.LinkedGmail{ID: "lg-1", UserID: userID, Email: email}, nil
 }

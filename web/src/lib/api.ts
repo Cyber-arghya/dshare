@@ -40,6 +40,7 @@ export interface FileItem {
   is_photo: boolean;
   is_starred?: boolean;
   taken_at?: string;
+  trashed_at?: string | null;
   created_at: string;
 }
 

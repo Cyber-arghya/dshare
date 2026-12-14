@@ -30,11 +30,8 @@ import { PreviewDialog } from "@/components/PreviewDialog";
 import { SetupWizard } from "@/components/SetupWizard";
 import { ShareDialog } from "@/components/ShareDialog";
 import { StarredPanel } from "@/components/StarredPanel";
-
-interface Crumb {
-  id: string | null;
-  name: string;
-}
+import { TransferProvider } from "@/components/TransferContext";
+import { TransferDrawer } from "@/components/TransferDrawer";
 
 export default function HomePage() {
   const [user, setUser] = useState<User | null>(null);
@@ -351,7 +348,13 @@ export default function HomePage() {
   );
 
   return (
-    <main className="flex min-h-screen w-full flex-col gap-3 p-2.5 sm:p-4">
+    <TransferProvider
+      onVaultChanged={() => {
+        void loadFiles(currentFolderId);
+        void refreshProfile();
+      }}
+    >
+      <main className="flex min-h-screen w-full flex-col gap-3 p-2.5 sm:p-4">
       {/* Header with integrated Quota Bar */}
       <header className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -545,6 +548,8 @@ export default function HomePage() {
         onShare={setShareTarget}
         onClose={() => setPreviewTarget(null)}
       />
-    </main>
+      <TransferDrawer onOpenPhotos={() => switchTab("photos")} />
+      </main>
+    </TransferProvider>
   );
 }

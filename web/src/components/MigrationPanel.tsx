@@ -13,32 +13,22 @@ import {
   Folder,
   HardDrive,
   Mail,
+  Pause,
+  Play,
   RefreshCw,
   Square,
+  Trash2,
   UploadCloud,
   X,
 } from "lucide-react";
 import { API_BASE, apiFetch, formatBytes, getToken } from "@/lib/api";
-import { extractTakeoutTakenAt, extractZipEntryFile, listTakeoutZipEntries } from "@/lib/takeoutZip";
-import { uploadFileDirect } from "@/lib/uploader";
+import { MigrationJob, useTransfers } from "@/components/TransferContext";
 
 interface SourceItem {
   id: string;
   name: string;
   mimeType: string;
   size?: number;
-}
-
-interface MigrationJob {
-  id: string;
-  source_email: string;
-  status: string;
-  total_files: number;
-  copied_files: number;
-  total_bytes: number;
-  copied_bytes: number;
-  error_message?: string;
-  created_at: string;
 }
 
 interface SourceCrumb {
@@ -51,17 +41,8 @@ interface ConnectedAccount {
   email: string;
 }
 
-interface ZipImportState {
-  zipName: string;
-  total: number;
-  done: number;
-  currentFile: string;
-  status: "scanning" | "running" | "completed" | "stopped" | "error";
-  error?: string;
-}
-
 export function MigrationPanel({
-  onComplete,
+  onComplete: _onComplete,
   onViewVault,
   onViewPhotos,
 }: {
@@ -69,6 +50,23 @@ export function MigrationPanel({
   onViewVault: () => void;
   onViewPhotos: () => void;
 }) {
+  const {
+    zipState,
+    startTakeoutZip,
+    pauseTakeoutZip,
+    resumeTakeoutZip,
+    stopTakeoutZip,
+    dismissTakeoutZip,
+    activeJob,
+    jobs,
+    loadJobs,
+    trackMigrationJob,
+    pauseMigrationJob,
+    resumeMigrationJob,
+    stopMigrationJob,
+    deleteMigrationJob,
+  } = useTransfers();
+
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [destMode, setDestMode] = useState<"vault" | "gmail">("vault");
@@ -76,30 +74,17 @@ export function MigrationPanel({
   const [crumbs, setCrumbs] = useState<SourceCrumb[]>([{ id: "root", name: "My Drive" }]);
   const [items, setItems] = useState<SourceItem[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [jobs, setJobs] = useState<MigrationJob[]>([]);
-  const [activeJob, setActiveJob] = useState<MigrationJob | null>(null);
   const [driveLink, setDriveLink] = useState("");
   const [skipTakeoutJSON, setSkipTakeoutJSON] = useState(true);
   const [mediaOnly, setMediaOnly] = useState(false);
   const [importingLink, setImportingLink] = useState(false);
   const [loadingTree, setLoadingTree] = useState(false);
-  const [zipState, setZipState] = useState<ZipImportState | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const zipInputRef = useRef<HTMLInputElement>(null);
-  const zipAbortRef = useRef<AbortController | null>(null);
 
   const activeSourceAccount = accounts.find((a) => a.session_id === sessionId) || null;
   const activeDestAccount = accounts.find((a) => a.session_id === destSessionId) || null;
-
-  const loadJobs = useCallback(async () => {
-    try {
-      const res = await apiFetch<{ jobs: MigrationJob[] }>("/migrate/jobs");
-      setJobs(res.jobs);
-    } catch {
-      // Ignore transient load error
-    }
-  }, []);
 
   const loadAccounts = useCallback(async () => {
     try {
@@ -165,47 +150,6 @@ export function MigrationPanel({
     }
   };
 
-  const streamJobProgress = async (jobId: string) => {
-    const token = getToken();
-    if (!token) return;
-
-    const res = await fetch(`${API_BASE}/migrate/status/${jobId}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.body) return;
-
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n\n");
-      buffer = lines.pop() || "";
-
-      for (const block of lines) {
-        const dataLine = block.split("\n").find((l) => l.startsWith("data: "));
-        if (!dataLine) continue;
-        try {
-          const parsed = JSON.parse(dataLine.slice(6)) as MigrationJob;
-          setActiveJob(parsed);
-          if (
-            parsed.status === "completed" ||
-            parsed.status === "failed" ||
-            parsed.status === "paused_rate_limit"
-          ) {
-            void loadJobs();
-            onComplete();
-          }
-        } catch {
-          // Ignore malformed chunk
-        }
-      }
-    }
-  };
-
   const handleStartMigration = async () => {
     if (!sessionId) return;
     if (destMode === "gmail" && (!destSessionId || destSessionId === sessionId)) {
@@ -227,16 +171,10 @@ export function MigrationPanel({
         }),
       });
       setSelectedIds(new Set());
-      setActiveJob(job);
-      void streamJobProgress(job.id);
+      trackMigrationJob(job);
     } catch (err) {
       setError((err as Error).message);
     }
-  };
-
-  const handleStopJob = async (jobId: string) => {
-    await apiFetch(`/migrate/cancel/${jobId}`, { method: "POST" });
-    await loadJobs();
   };
 
   const handleImportLink = async (e: React.FormEvent) => {
@@ -254,8 +192,7 @@ export function MigrationPanel({
         }),
       });
       setDriveLink("");
-      setActiveJob(job);
-      void streamJobProgress(job.id);
+      trackMigrationJob(job);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -263,95 +200,9 @@ export function MigrationPanel({
     }
   };
 
-  const handleTakeoutZipSelect = async (zipFile: File) => {
+  const handleTakeoutZipSelect = (zipFile: File) => {
     setError(null);
-    const controller = new AbortController();
-    zipAbortRef.current = controller;
-    setZipState({
-      zipName: zipFile.name,
-      total: 0,
-      done: 0,
-      currentFile: "Reading ZIP index...",
-      status: "scanning",
-    });
-
-    try {
-      const entries = await listTakeoutZipEntries(zipFile, true, true);
-      if (entries.length === 0) {
-        setZipState({
-          zipName: zipFile.name,
-          total: 0,
-          done: 0,
-          currentFile: "",
-          status: "error",
-          error: "No photos or videos found inside this ZIP archive.",
-        });
-        return;
-      }
-
-      // Create or reuse a "Google Photos" folder in root
-      let targetFolderId: string | null = null;
-      try {
-        const rootList = await apiFetch<{ files: { id: string; name: string; is_folder: boolean }[] }>("/files");
-        const existing = rootList.files.find(
-          (f) => f.is_folder && f.name.toLowerCase() === "google photos"
-        );
-        if (existing) {
-          targetFolderId = existing.id;
-        } else {
-          const created = await apiFetch<{ id: string }>("/files/folders", {
-            method: "POST",
-            body: JSON.stringify({ name: "Google Photos", parent_folder_id: null }),
-          });
-          targetFolderId = created.id;
-        }
-      } catch {
-        targetFolderId = null;
-      }
-
-      setZipState({
-        zipName: zipFile.name,
-        total: entries.length,
-        done: 0,
-        currentFile: entries[0].baseName,
-        status: "running",
-      });
-
-      let completed = 0;
-      for (const entry of entries) {
-        if (controller.signal.aborted) {
-          setZipState((prev) => (prev ? { ...prev, status: "stopped" } : null));
-          return;
-        }
-        setZipState((prev) =>
-          prev ? { ...prev, currentFile: entry.baseName, done: completed } : null
-        );
-        const [extracted, takenAt] = await Promise.all([
-          extractZipEntryFile(zipFile, entry),
-          extractTakeoutTakenAt(zipFile, entry),
-        ]);
-        await uploadFileDirect(extracted, targetFolderId, undefined, controller.signal, takenAt);
-        completed += 1;
-        setZipState((prev) => (prev ? { ...prev, done: completed } : null));
-      }
-
-      setZipState((prev) =>
-        prev ? { ...prev, done: entries.length, status: "completed", currentFile: "" } : null
-      );
-      onComplete();
-    } catch (err) {
-      if ((err as Error).name === "AbortError") {
-        setZipState((prev) => (prev ? { ...prev, status: "stopped" } : null));
-        return;
-      }
-      setZipState((prev) =>
-        prev
-          ? { ...prev, status: "error", error: (err as Error).message }
-          : null
-      );
-    } finally {
-      zipAbortRef.current = null;
-    }
+    startTakeoutZip(zipFile);
   };
 
   const toggleSelect = (id: string) => {
@@ -471,14 +322,48 @@ export function MigrationPanel({
                 <div className="flex shrink-0 items-center gap-2">
                   <span className="text-slate-400">
                     {zipState.done} / {zipState.total} media
+                    {zipState.skipped > 0 ? ` (${zipState.skipped} skipped)` : ""}
                   </span>
-                  {(zipState.status === "running" || zipState.status === "scanning") && (
+                  {zipState.status === "running" && (
                     <button
                       type="button"
-                      onClick={() => zipAbortRef.current?.abort()}
+                      onClick={pauseTakeoutZip}
+                      className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/30"
+                    >
+                      <Pause className="h-3 w-3" /> Pause
+                    </button>
+                  )}
+                  {(zipState.status === "paused" || zipState.status === "paused_network") && (
+                    <button
+                      type="button"
+                      onClick={resumeTakeoutZip}
+                      className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-500"
+                    >
+                      <Play className="h-3 w-3" /> Resume
+                    </button>
+                  )}
+                  {(zipState.status === "running" ||
+                    zipState.status === "scanning" ||
+                    zipState.status === "paused" ||
+                    zipState.status === "paused_network") && (
+                    <button
+                      type="button"
+                      onClick={stopTakeoutZip}
                       className="rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-500"
                     >
                       Stop
+                    </button>
+                  )}
+                  {(zipState.status === "completed" ||
+                    zipState.status === "stopped" ||
+                    zipState.status === "error") && (
+                    <button
+                      type="button"
+                      onClick={dismissTakeoutZip}
+                      title="Delete from status"
+                      className="rounded border border-slate-700 p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                    >
+                      <Trash2 className="h-3 w-3" />
                     </button>
                   )}
                   {zipState.status === "completed" && (
@@ -721,13 +606,40 @@ export function MigrationPanel({
                 {formatBytes(activeJob.copied_bytes)} / {formatBytes(activeJob.total_bytes)})
               </span>
               {(activeJob.status === "running" || activeJob.status === "pending") && (
-                <button
-                  type="button"
-                  onClick={() => void handleStopJob(activeJob.id)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-500"
-                >
-                  <Square className="h-3.5 w-3.5 fill-current" /> Stop
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void pauseMigrationJob(activeJob.id)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-500/30"
+                  >
+                    <Pause className="h-3.5 w-3.5" /> Pause
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void stopMigrationJob(activeJob.id)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-500"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" /> Stop
+                  </button>
+                </>
+              )}
+              {(activeJob.status === "paused" || activeJob.status === "paused_rate_limit") && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void resumeMigrationJob(activeJob.id)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    <Play className="h-3.5 w-3.5" /> Resume
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void stopMigrationJob(activeJob.id)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-500"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" /> Stop
+                  </button>
+                </>
               )}
               {activeJob.status === "completed" && (
                 activeJob.source_email.includes(" -> ") ? (
@@ -959,9 +871,39 @@ export function MigrationPanel({
                     {j.status}
                   </span>
                 </div>
-                <span className="text-slate-400">
-                  {j.copied_files}/{j.total_files} files · {formatBytes(j.copied_bytes)}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-400">
+                    {j.copied_files}/{j.total_files} files · {formatBytes(j.copied_bytes)}
+                  </span>
+                  {(j.status === "paused" || j.status === "paused_rate_limit") && (
+                    <button
+                      type="button"
+                      onClick={() => void resumeMigrationJob(j.id)}
+                      title="Resume migration"
+                      className="rounded p-1 text-emerald-300 hover:bg-emerald-500/20"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  {(j.status === "running" || j.status === "pending") && (
+                    <button
+                      type="button"
+                      onClick={() => void pauseMigrationJob(j.id)}
+                      title="Pause migration"
+                      className="rounded p-1 text-amber-300 hover:bg-amber-500/20"
+                    >
+                      <Pause className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void deleteMigrationJob(j.id)}
+                    title="Delete job from history"
+                    className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </li>
             ))}
           </ul>

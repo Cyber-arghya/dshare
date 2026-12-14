@@ -189,6 +189,7 @@ type Store interface {
 	UpdateMigrationJobTotals(ctx context.Context, jobID, status string, totalFiles int, totalBytes int64) error
 	IncrementMigrationProgress(ctx context.Context, jobID string, copiedBytes int64) error
 	FinishMigrationJob(ctx context.Context, jobID, status string, lastCursor, errMsg *string) error
+	DeleteMigrationJob(ctx context.Context, jobID, userID string) error
 	SaveLinkedGmail(ctx context.Context, userID, email, refreshToken string) (*LinkedGmail, error)
 	ListLinkedGmails(ctx context.Context, userID string) ([]LinkedGmail, error)
 	GetLinkedGmail(ctx context.Context, id, userID string) (*LinkedGmail, error)
@@ -1032,6 +1033,20 @@ func (s *PgStore) FinishMigrationJob(ctx context.Context, jobID, status string, 
 		status, lastCursor, errMsg, jobID,
 	)
 	return err
+}
+
+func (s *PgStore) DeleteMigrationJob(ctx context.Context, jobID, userID string) error {
+	tag, err := s.pool.Exec(ctx,
+		`DELETE FROM migration_jobs WHERE id = $1 AND user_id = $2`,
+		jobID, userID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PgStore) SaveLinkedGmail(ctx context.Context, userID, email, refreshToken string) (*LinkedGmail, error) {

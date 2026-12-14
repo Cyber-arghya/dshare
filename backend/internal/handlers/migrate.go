@@ -43,6 +43,15 @@ type sourceDriveItem struct {
 	Size     int64  `json:"size,string"`
 }
 
+type pausedJobParams struct {
+	Req                   startMigrationRequest
+	UserID                string
+	TargetDBParent        *string
+	TargetDriveParent     string
+	SourceFolderID        string
+	IsDirectGmailTransfer bool
+}
+
 // MigrateHandler orchestrates server-to-server Multi-Gmail Google Drive transfers.
 type MigrateHandler struct {
 	Store            db.Store
@@ -51,11 +60,12 @@ type MigrateHandler struct {
 	ClientSecret     string
 	AdminGoogleEmail string
 
-	mu       sync.RWMutex
-	states   map[string]migrateAuthState
-	sessions map[string]sourceDriveSession
-	cancels  map[string]context.CancelFunc
-	client   *http.Client
+	mu           sync.RWMutex
+	states       map[string]migrateAuthState
+	sessions     map[string]sourceDriveSession
+	cancels      map[string]context.CancelFunc
+	pausedParams map[string]pausedJobParams
+	client       *http.Client
 }
 
 // NewMigrateHandler initializes a MigrateHandler with in-memory ephemeral OAuth state maps.
@@ -69,6 +79,7 @@ func NewMigrateHandler(store db.Store, drive gdrive.DriveClient, clientID, clien
 		states:           make(map[string]migrateAuthState),
 		sessions:         make(map[string]sourceDriveSession),
 		cancels:          make(map[string]context.CancelFunc),
+		pausedParams:     make(map[string]pausedJobParams),
 		client:           &http.Client{Timeout: 30 * time.Second},
 	}
 }
@@ -574,9 +585,17 @@ func (h *MigrateHandler) StartMigration(w http.ResponseWriter, r *http.Request) 
 		ctx, cancel := context.WithCancel(context.Background())
 		h.mu.Lock()
 		h.cancels[job.ID] = cancel
+		h.pausedParams[job.ID] = pausedJobParams{
+			Req:                   req,
+			UserID:                uid,
+			TargetDBParent:        targetDBParent,
+			TargetDriveParent:     targetDriveParent,
+			SourceFolderID:        sourceFolderID,
+			IsDirectGmailTransfer: true,
+		}
 		h.mu.Unlock()
 
-		go h.runDirectGmailToGmailTransfer(ctx, job.ID, sess, destSess, sourceFolderID, req.SelectedIDs, req.SkipTakeoutJSON, req.MediaOnly)
+		go h.runDirectGmailToGmailTransfer(ctx, job.ID, sess, destSess, sourceFolderID, req.SelectedIDs, req.SkipTakeoutJSON, req.MediaOnly, 0)
 		writeJSON(w, http.StatusAccepted, job)
 		return
 	}
@@ -590,11 +609,114 @@ func (h *MigrateHandler) StartMigration(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithCancel(context.Background())
 	h.mu.Lock()
 	h.cancels[job.ID] = cancel
+	h.pausedParams[job.ID] = pausedJobParams{
+		Req:                   req,
+		UserID:                uid,
+		TargetDBParent:        targetDBParent,
+		TargetDriveParent:     targetDriveParent,
+		SourceFolderID:        sourceFolderID,
+		IsDirectGmailTransfer: false,
+	}
 	h.mu.Unlock()
 
-	go h.runServerToServerMigration(ctx, job.ID, user, sess, sourceFolderID, req.SelectedIDs, targetDBParent, targetDriveParent, req.SkipTakeoutJSON, req.MediaOnly)
+	go h.runServerToServerMigration(ctx, job.ID, user, sess, sourceFolderID, req.SelectedIDs, targetDBParent, targetDriveParent, req.SkipTakeoutJSON, req.MediaOnly, 0)
 
 	writeJSON(w, http.StatusAccepted, job)
+}
+
+// PauseMigration pauses an in-progress migration job so it can be resumed later.
+func (h *MigrateHandler) PauseMigration(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	jobID := chi.URLParam(r, "job_id")
+	if _, err := h.Store.GetMigrationJob(r.Context(), jobID, uid); err != nil {
+		writeError(w, http.StatusNotFound, "migration job not found")
+		return
+	}
+
+	h.mu.Lock()
+	cancel, ok := h.cancels[jobID]
+	h.mu.Unlock()
+	if ok {
+		cancel()
+	}
+	msg := "paused by user"
+	_ = h.Store.FinishMigrationJob(r.Context(), jobID, "paused", nil, &msg)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "paused"})
+}
+
+// ResumeMigration resumes a paused migration job from where it stopped.
+func (h *MigrateHandler) ResumeMigration(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	jobID := chi.URLParam(r, "job_id")
+	job, err := h.Store.GetMigrationJob(r.Context(), jobID, uid)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "migration job not found")
+		return
+	}
+	if job.Status != "paused" && job.Status != "paused_rate_limit" {
+		writeError(w, http.StatusBadRequest, "job is not paused")
+		return
+	}
+
+	h.mu.RLock()
+	params, ok := h.pausedParams[jobID]
+	h.mu.RUnlock()
+	if !ok || params.UserID != uid {
+		writeError(w, http.StatusPreconditionFailed, "migration session parameters expired; please start a new import")
+		return
+	}
+
+	sess, ok := h.getSession(strings.TrimSpace(params.Req.SessionID), uid)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "source gmail session expired; reconnect gmail and retry")
+		return
+	}
+
+	_ = h.Store.FinishMigrationJob(r.Context(), jobID, "running", nil, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	h.mu.Lock()
+	h.cancels[jobID] = cancel
+	h.mu.Unlock()
+
+	if params.IsDirectGmailTransfer {
+		destSess, ok := h.getSession(strings.TrimSpace(params.Req.DestinationSessionID), uid)
+		if !ok {
+			cancel()
+			writeError(w, http.StatusUnauthorized, "destination gmail session expired; reconnect gmail and retry")
+			return
+		}
+		go h.runDirectGmailToGmailTransfer(ctx, job.ID, sess, destSess, params.SourceFolderID, params.Req.SelectedIDs, params.Req.SkipTakeoutJSON, params.Req.MediaOnly, job.CopiedFiles)
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "running"})
+		return
+	}
+
+	user, err := h.Store.GetUserByID(r.Context(), uid)
+	if err != nil {
+		cancel()
+		writeError(w, http.StatusUnauthorized, "user not found")
+		return
+	}
+	go h.runServerToServerMigration(ctx, job.ID, user, sess, params.SourceFolderID, params.Req.SelectedIDs, params.TargetDBParent, params.TargetDriveParent, params.Req.SkipTakeoutJSON, params.Req.MediaOnly, job.CopiedFiles)
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "running"})
+}
+
+// DeleteJob deletes a migration job record from history (and cancels it if running).
+func (h *MigrateHandler) DeleteJob(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	jobID := chi.URLParam(r, "job_id")
+
+	h.mu.Lock()
+	if cancel, ok := h.cancels[jobID]; ok {
+		cancel()
+	}
+	delete(h.pausedParams, jobID)
+	h.mu.Unlock()
+
+	if err := h.Store.DeleteMigrationJob(r.Context(), jobID, uid); err != nil {
+		writeError(w, http.StatusNotFound, "migration job not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 // CancelMigration stops an in-progress migration job cleanly.
@@ -628,6 +750,7 @@ func (h *MigrateHandler) runServerToServerMigration(
 	rootTargetDriveParent string,
 	skipTakeoutJSON bool,
 	mediaOnly bool,
+	skipCount int,
 ) {
 	defer func() {
 		h.mu.Lock()
@@ -718,7 +841,10 @@ func (h *MigrateHandler) runServerToServerMigration(
 	_ = h.Store.UpdateMigrationJobTotals(context.Background(), jobID, "running", len(filesToCopy), totalBytes)
 
 	// 2. Server-to-server copy loop.
-	for _, pf := range filesToCopy {
+	for idx, pf := range filesToCopy {
+		if idx < skipCount {
+			continue
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -883,6 +1009,7 @@ func (h *MigrateHandler) runDirectGmailToGmailTransfer(
 	selectedIDs []string,
 	skipTakeoutJSON bool,
 	mediaOnly bool,
+	skipCount int,
 ) {
 	defer func() {
 		h.mu.Lock()
@@ -951,7 +1078,10 @@ func (h *MigrateHandler) runDirectGmailToGmailTransfer(
 
 	_ = h.Store.UpdateMigrationJobTotals(context.Background(), jobID, "running", len(filesToCopy), totalBytes)
 
-	for _, pf := range filesToCopy {
+	for idx, pf := range filesToCopy {
+		if idx < skipCount {
+			continue
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -1023,7 +1153,7 @@ func (h *MigrateHandler) StreamStatus(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 		flusher.Flush()
 
-		if job.Status == "completed" || job.Status == "failed" || job.Status == "paused_rate_limit" {
+		if job.Status == "completed" || job.Status == "failed" || job.Status == "paused" || job.Status == "paused_rate_limit" {
 			return
 		}
 

@@ -32,21 +32,11 @@ import {
   X,
 } from "lucide-react";
 import { API_BASE, apiFetch, FileItem, formatBytes, getToken } from "@/lib/api";
-import { uploadFileDirect } from "@/lib/uploader";
+import { useTransfers } from "@/components/TransferContext";
 
 export interface Crumb {
   id: string | null;
   name: string;
-}
-
-interface UploadTask {
-  id: string;
-  name: string;
-  targetName: string;
-  progress: number;
-  stage: string;
-  controller: AbortController;
-  error?: string;
 }
 
 interface ContextMenuState {
@@ -158,7 +148,7 @@ export function FileManager({
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [dropTargetId, setDropTargetId] = useState<string | null | "canvas">(null);
-  const [uploads, setUploads] = useState<UploadTask[]>([]);
+  const { enqueueUploads } = useTransfers();
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [clipboard, setClipboard] = useState<{
@@ -320,47 +310,12 @@ export function FileManager({
     }
   };
 
-  const queueUploads = async (
+  const queueUploads = (
     fileList: FileList | File[],
     targetFolderId: string | null,
     targetName: string
   ) => {
-    const arr = Array.from(fileList);
-    if (arr.length === 0) return;
-
-    for (const file of arr) {
-      const taskId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const controller = new AbortController();
-      setUploads((prev) => [
-        ...prev,
-        { id: taskId, name: file.name, targetName, progress: 0, stage: "Queued", controller },
-      ]);
-
-      try {
-        await uploadFileDirect(
-          file,
-          targetFolderId,
-          (progress, stage) => {
-            setUploads((prev) =>
-              prev.map((t) => (t.id === taskId ? { ...t, progress, stage } : t))
-            );
-          },
-          controller.signal
-        );
-        setUploads((prev) => prev.filter((t) => t.id !== taskId));
-        await onRefresh();
-      } catch (err) {
-        if ((err as Error).name === "AbortError") {
-          setUploads((prev) => prev.filter((t) => t.id !== taskId));
-          continue;
-        }
-        setUploads((prev) =>
-          prev.map((t) =>
-            t.id === taskId ? { ...t, stage: "Failed", error: (err as Error).message } : t
-          )
-        );
-      }
-    }
+    enqueueUploads(fileList, targetFolderId, targetName);
   };
 
   const handleMoveItems = async (itemIds: string[], targetFolderId: string | null) => {
@@ -694,42 +649,6 @@ export function FileManager({
             Cancel
           </button>
         </form>
-      )}
-
-      {/* Active Upload Queue */}
-      {uploads.length > 0 && (
-        <div className="space-y-2 border-b border-slate-800 bg-slate-950/50 px-4 py-3">
-          {uploads.map((u) => (
-            <div key={u.id} className="space-y-1">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="truncate font-medium text-slate-200">
-                  {u.name} <span className="text-slate-500">→ {u.targetName}</span>
-                </span>
-                <div className="flex shrink-0 items-center gap-2">
-                  <span className={u.error ? "text-rose-400" : "text-sky-400"}>
-                    {u.error ? u.error : `${u.stage} ${u.progress}%`}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => u.controller.abort()}
-                    title="Stop upload"
-                    className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] text-rose-300 hover:bg-slate-800"
-                  >
-                    Stop
-                  </button>
-                </div>
-              </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                <div
-                  className={`h-full transition-all duration-200 ${
-                    u.error ? "bg-rose-500" : "bg-sky-500"
-                  }`}
-                  style={{ width: `${u.progress}%` }}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
       )}
 
       {/* Clipboard Banner (Cut / Copy) */}

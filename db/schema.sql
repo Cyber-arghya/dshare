@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS migration_jobs (
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     source_email VARCHAR(255) NOT NULL,
     status VARCHAR(50) NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'running', 'paused_rate_limit', 'completed', 'failed')),
+        CHECK (status IN ('pending', 'running', 'paused', 'paused_rate_limit', 'completed', 'failed')),
     total_files INT NOT NULL DEFAULT 0,
     copied_files INT NOT NULL DEFAULT 0,
     total_bytes BIGINT NOT NULL DEFAULT 0,
