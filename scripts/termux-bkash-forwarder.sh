@@ -35,6 +35,9 @@ while true; do
       if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
         echo "$MSG_ID" >> "$SEEN_FILE"
         echo "[$(date '+%H:%M:%S')] Forwarded SMS #$MSG_ID (HTTP $HTTP_CODE)"
+      elif [ "$HTTP_CODE" = "400" ]; then
+        echo "$MSG_ID" >> "$SEEN_FILE"
+        echo "[$(date '+%H:%M:%S')] Skipped non-payment SMS #$MSG_ID (HTTP 400)"
       else
         echo "[$(date '+%H:%M:%S')] Failed SMS #$MSG_ID (HTTP $HTTP_CODE), will retry"
       fi
