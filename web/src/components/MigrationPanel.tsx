@@ -11,7 +11,6 @@ import {
   Folder,
   RefreshCw,
   Square,
-  SquareStop,
   X,
 } from "lucide-react";
 import { API_BASE, apiFetch, formatBytes, getToken } from "@/lib/api";
@@ -48,6 +47,7 @@ interface ConnectedAccount {
 export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [destSessionId, setDestSessionId] = useState<string>("");
   const [sourceEmail, setSourceEmail] = useState<string | null>(null);
   const [crumbs, setCrumbs] = useState<SourceCrumb[]>([{ id: "root", name: "My Drive" }]);
   const [items, setItems] = useState<SourceItem[]>([]);
@@ -185,6 +185,7 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
         method: "POST",
         body: JSON.stringify({
           session_id: sessionId,
+          destination_session_id: destSessionId,
           source_folder_id: currentSource.id,
           selected_ids: Array.from(selectedIds),
         }),
@@ -403,7 +404,7 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
                   onClick={() => void handleStopJob(activeJob.id)}
                   className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-500"
                 >
-                  <SquareStop className="h-3.5 w-3.5" /> Stop
+                  <Square className="h-3.5 w-3.5 fill-current" /> Stop
                 </button>
               )}
             </div>
@@ -454,6 +455,22 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
             </nav>
 
             <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={destSessionId}
+                onChange={(e) => setDestSessionId(e.target.value)}
+                aria-label="Transfer destination"
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+              >
+                <option value="">To: My Dshare Vault</option>
+                {accounts
+                  .filter((a) => a.session_id !== sessionId)
+                  .map((a) => (
+                    <option key={a.session_id} value={a.session_id}>
+                      To: {a.email} (Direct)
+                    </option>
+                  ))}
+              </select>
+
               {selectedIds.size > 0 && (
                 <button
                   type="button"

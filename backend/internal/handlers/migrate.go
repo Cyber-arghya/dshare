@@ -485,6 +485,7 @@ func (h *MigrateHandler) SourceTree(w http.ResponseWriter, r *http.Request) {
 
 type startMigrationRequest struct {
 	SessionID            string   `json:"session_id"`
+	DestinationSessionID string   `json:"destination_session_id"`
 	SourceFolderID       string   `json:"source_folder_id"`
 	SelectedIDs          []string `json:"selected_ids"`
 	TargetParentFolderID *string  `json:"target_parent_folder_id"`
@@ -530,6 +531,32 @@ func (h *MigrateHandler) StartMigration(w http.ResponseWriter, r *http.Request) 
 	sourceFolderID := strings.TrimSpace(req.SourceFolderID)
 	if sourceFolderID == "" {
 		sourceFolderID = "root"
+	}
+
+	destSID := strings.TrimSpace(req.DestinationSessionID)
+	if destSID != "" {
+		if destSID == strings.TrimSpace(req.SessionID) {
+			writeError(w, http.StatusBadRequest, "source and destination gmail cannot be the same")
+			return
+		}
+		destSess, ok := h.getSession(destSID, uid)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "destination gmail session expired or not found")
+			return
+		}
+		job, err := h.Store.CreateMigrationJob(r.Context(), uid, sess.Email+" -> "+destSess.Email)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to create migration job")
+			return
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		h.mu.Lock()
+		h.cancels[job.ID] = cancel
+		h.mu.Unlock()
+
+		go h.runDirectGmailToGmailTransfer(ctx, job.ID, sess, destSess, sourceFolderID, req.SelectedIDs)
+		writeJSON(w, http.StatusAccepted, job)
+		return
 	}
 
 	job, err := h.Store.CreateMigrationJob(r.Context(), uid, sess.Email)
@@ -710,10 +737,14 @@ func (h *MigrateHandler) runServerToServerMigration(
 }
 
 func (h *MigrateHandler) grantTempReader(ctx context.Context, accessToken, fileID string) (string, error) {
+	return h.grantTempReaderForEmail(ctx, accessToken, fileID, h.AdminGoogleEmail)
+}
+
+func (h *MigrateHandler) grantTempReaderForEmail(ctx context.Context, accessToken, fileID, targetEmail string) (string, error) {
 	body, _ := json.Marshal(map[string]any{
 		"role":         "reader",
 		"type":         "user",
-		"emailAddress": h.AdminGoogleEmail,
+		"emailAddress": targetEmail,
 	})
 	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s/permissions?sendNotificationEmail=false", url.PathEscape(fileID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
@@ -757,6 +788,172 @@ func (h *MigrateHandler) revokeTempReader(ctx context.Context, accessToken, file
 	}
 	res.Body.Close()
 	return nil
+}
+
+func (h *MigrateHandler) createFolderWithToken(ctx context.Context, accessToken, name, parentID string) (string, error) {
+	bodyBytes, _ := json.Marshal(map[string]any{
+		"name":     name,
+		"mimeType": "application/vnd.google-apps.folder",
+		"parents":  []string{parentID},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.googleapis.com/drive/v3/files", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := h.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
+		return "", fmt.Errorf("create dest folder failed (%d)", res.StatusCode)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&created); err != nil {
+		return "", err
+	}
+	return created.ID, nil
+}
+
+func (h *MigrateHandler) copyFileWithToken(ctx context.Context, accessToken, fileID, name, parentID string) (string, error) {
+	bodyBytes, _ := json.Marshal(map[string]any{
+		"name":    name,
+		"parents": []string{parentID},
+	})
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s/copy", url.PathEscape(fileID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := h.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
+		errBody, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
+		return "", fmt.Errorf("copy failed (%d): %s", res.StatusCode, string(errBody))
+	}
+	var copied struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&copied); err != nil {
+		return "", err
+	}
+	return copied.ID, nil
+}
+
+// runDirectGmailToGmailTransfer copies files directly from one user Gmail to another without touching the 5TB vault.
+func (h *MigrateHandler) runDirectGmailToGmailTransfer(
+	ctx context.Context,
+	jobID string,
+	srcSess sourceDriveSession,
+	destSess sourceDriveSession,
+	rootSourceFolderID string,
+	selectedIDs []string,
+) {
+	defer func() {
+		h.mu.Lock()
+		delete(h.cancels, jobID)
+		h.mu.Unlock()
+	}()
+
+	type folderNode struct {
+		sourceFolderID string
+		destFolderID   string
+	}
+	type plannedFile struct {
+		item         sourceDriveItem
+		destFolderID string
+	}
+
+	selectedSet := make(map[string]struct{}, len(selectedIDs))
+	for _, id := range selectedIDs {
+		selectedSet[id] = struct{}{}
+	}
+
+	queue := []folderNode{{rootSourceFolderID, "root"}}
+	var filesToCopy []plannedFile
+	var totalBytes int64
+	isRootScan := true
+
+	for len(queue) > 0 {
+		if ctx.Err() != nil {
+			return
+		}
+		cur := queue[0]
+		queue = queue[1:]
+
+		children, err := h.listSourceChildren(ctx, srcSess.AccessToken, cur.sourceFolderID)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			msg := err.Error()
+			_ = h.Store.FinishMigrationJob(context.Background(), jobID, "failed", nil, &msg)
+			return
+		}
+
+		for _, item := range children {
+			if isRootScan && len(selectedSet) > 0 {
+				if _, ok := selectedSet[item.ID]; !ok {
+					continue
+				}
+			}
+			if item.MimeType == "application/vnd.google-apps.shortcut" {
+				continue
+			}
+			if item.MimeType == "application/vnd.google-apps.folder" {
+				newDestFolderID, err := h.createFolderWithToken(ctx, destSess.AccessToken, item.Name, cur.destFolderID)
+				if err != nil {
+					continue
+				}
+				queue = append(queue, folderNode{item.ID, newDestFolderID})
+			} else {
+				filesToCopy = append(filesToCopy, plannedFile{item: item, destFolderID: cur.destFolderID})
+				totalBytes += item.Size
+			}
+		}
+		isRootScan = false
+	}
+
+	_ = h.Store.UpdateMigrationJobTotals(context.Background(), jobID, "running", len(filesToCopy), totalBytes)
+
+	for _, pf := range filesToCopy {
+		if ctx.Err() != nil {
+			return
+		}
+		permID, permErr := h.grantTempReaderForEmail(ctx, srcSess.AccessToken, pf.item.ID, destSess.Email)
+		if permErr != nil {
+			continue
+		}
+
+		_, copyErr := h.copyFileWithToken(ctx, destSess.AccessToken, pf.item.ID, pf.item.Name, pf.destFolderID)
+		_ = h.revokeTempReader(context.Background(), srcSess.AccessToken, pf.item.ID, permID)
+
+		if copyErr != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if strings.Contains(copyErr.Error(), "userRateLimitExceeded") {
+				cursor := pf.item.ID
+				msg := "paused due to Google 750GB/day rate limit"
+				_ = h.Store.FinishMigrationJob(context.Background(), jobID, "paused_rate_limit", &cursor, &msg)
+				return
+			}
+			continue
+		}
+
+		_ = h.Store.IncrementMigrationProgress(context.Background(), jobID, pf.item.Size)
+	}
+
+	_ = h.Store.FinishMigrationJob(context.Background(), jobID, "completed", nil, nil)
 }
 
 // ListJobs returns recent migration jobs for the authenticated user.
