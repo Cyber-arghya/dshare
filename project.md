@@ -121,8 +121,11 @@ Build a fast, secure, self-hosted **5TB Private Cloud** backed by a single maste
 ### For Admins
 1. Open `cloud.arghya.bond` (or `http://localhost:3000`). On first run, complete the **Setup Wizard** with Google OAuth Client ID/Secret and Master Drive folder ID.
 2. Go to the **Admin** tab to generate **one-time Invite Codes** with custom storage quotas (real-time **Max allowed GB** validation prevents over-allocating Drive space), assign **Moderator** pools, or manage users (quotas, billing, reset PW links).
-3. **bKash & Termux:API Auto-Verifier:** Configure your Personal bKash Number and plan prices in **Admin -> bKash Payment Portal & Termux SMS Auto-Verifier**, copy `X-Webhook-Secret`, and run on Android Termux:
-   `curl -fsSL https://dshare-api.arghya.bond/scripts/termux-setup.sh | bash -s -- "<WEBHOOK_SECRET>"`
+3. **bKash & Termux:API Auto-Verifier (Fresh Phone Minimum-Click Setup):**
+   - Install **Termux** + **Termux:API** from F-Droid, allow **SMS** permission for **Termux:API**, and set **Battery -> Unrestricted** for both apps.
+   - Configure Personal bKash Number & Dynamic Plans in **Admin -> Coupons & bKash**, copy `X-Webhook-Secret`, and run **1 line** in Termux:
+     `pkg update -y && pkg install -y curl && curl -fsSL https://dshare-api.arghya.bond/scripts/termux-setup.sh | bash -s -- "<WEBHOOK_SECRET>"`
+   - Automatically installs dependencies, tests SMS access, starts the forwarder (`~/termux-bkash-forwarder.sh`), and registers auto-start in `~/.bashrc`.
 4. Review offline/pending submissions in **Pending bKash Approvals** (**View Proof** from Master Drive `_Dshare_Payment_Proofs`, **Approve & Release**, or **Reject**).
 
 ### For Vault Users

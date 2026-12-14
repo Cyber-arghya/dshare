@@ -1,8 +1,9 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # Dshare Termux:API One-Line Setup & Auto-Start Script
-# Usage: curl -fsSL https://raw.githubusercontent.com/Cyber-arghya/dshare/main/scripts/termux-setup.sh | bash -s -- "YOUR_WEBHOOK_SECRET"
+# Usage: pkg update -y && pkg install -y curl && curl -fsSL https://dshare-api.arghya.bond/scripts/termux-setup.sh | bash -s -- "YOUR_WEBHOOK_SECRET"
 
 set -u
+export DEBIAN_FRONTEND=noninteractive
 
 SECRET="${1:-}"
 API_URL="${2:-https://dshare-api.arghya.bond}"
@@ -80,6 +81,16 @@ sleep 1
 
 nohup bash -c 'source "$HOME/.dshare_bkash.env" && exec "$HOME/termux-bkash-forwarder.sh"' \
   > "$HOME/dshare-sms.log" 2>&1 &
+
+if ! grep -q "termux-bkash-forwarder.sh" "$HOME/.bashrc" 2>/dev/null; then
+  cat >> "$HOME/.bashrc" <<'EOF'
+# Dshare bKash SMS Auto-Forwarder auto-start
+if [ -f "$HOME/.dshare_bkash.env" ] && ! pgrep -f "termux-bkash-forwarder.sh" >/dev/null 2>&1; then
+  termux-wake-lock 2>/dev/null || true
+  nohup bash -c 'source "$HOME/.dshare_bkash.env" && exec "$HOME/termux-bkash-forwarder.sh"' > "$HOME/dshare-sms.log" 2>&1 &
+fi
+EOF
+fi
 
 sleep 2
 if pgrep -f "termux-bkash-forwarder.sh" >/dev/null 2>&1; then

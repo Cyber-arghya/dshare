@@ -75,3 +75,23 @@ Anyone with a **Gmail account** can run their own Dshare instance for **\$0** (z
   npm install
   npm run dev
   ```
+
+## Android Termux:API bKash Auto-Verifier (Fresh Phone Setup)
+
+Set up your Android phone to automatically forward incoming bKash SMS messages to Dshare in minimum clicks:
+
+1. **Install Apps (F-Droid — not Play Store):**
+   - Install **Termux** and **Termux:API** from [F-Droid](https://f-droid.org/).
+2. **Android Permissions (1-Time):**
+   - **Settings -> Apps -> Termux:API -> Permissions -> SMS -> Allow**.
+   - **Settings -> Apps -> Termux & Termux:API -> Battery -> Unrestricted** (prevents Android from killing background polling).
+3. **Run 1-Line Auto Setup in Termux:**
+   Copy your `X-Webhook-Secret` from **Admin -> Coupons & bKash** and run:
+   ```bash
+   pkg update -y && pkg install -y curl && curl -fsSL https://dshare-api.arghya.bond/scripts/termux-setup.sh | bash -s -- "YOUR_WEBHOOK_SECRET"
+   ```
+   This automatically installs `termux-api`, `jq`, `coreutils`, `procps`, tests SMS permission, configures `~/.dshare_bkash.env`, starts the background forwarder (`~/termux-bkash-forwarder.sh`), and adds auto-start to `~/.bashrc`.
+4. **Verify Live Logs:**
+   ```bash
+   tail -f ~/dshare-sms.log
+   ```
