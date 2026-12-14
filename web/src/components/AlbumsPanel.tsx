@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
   Check,
+  CheckSquare,
   Copy,
   ExternalLink,
   FolderHeart,
@@ -13,6 +14,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Square,
   Trash2,
   X,
 } from "lucide-react";
@@ -84,6 +86,12 @@ export function AlbumsPanel({
   const [openAlbum, setOpenAlbum] = useState<AlbumSummary | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleInput, setTitleInput] = useState("");
+  const [selectedInAlbum, setSelectedInAlbum] = useState<Set<string>>(new Set());
+
+  // Add Photos to Existing Album Modal State
+  const [showAddPicker, setShowAddPicker] = useState(false);
+  const [selectedToAdd, setSelectedToAdd] = useState<Set<string>>(new Set());
+  const [savingAlbum, setSavingAlbum] = useState(false);
 
   // Create Album Modal State
   const [showCreate, setShowCreate] = useState(false);
@@ -145,13 +153,16 @@ export function AlbumsPanel({
     await loadData();
   };
 
-  const handleRemoveFileFromAlbum = async (fileId: string) => {
-    if (!openAlbum) return;
-    const remaining = openAlbum.file_ids.filter((id) => id !== fileId);
-    if (remaining.length === 0) {
-      await handleDeleteAlbum(openAlbum);
+  const handleRemoveSelectedFromAlbum = async () => {
+    if (!openAlbum || selectedInAlbum.size === 0) return;
+    if (
+      !confirm(
+        `Remove ${selectedInAlbum.size} item(s) from "${openAlbum.title}"? (Your files will stay safe in Photos/Drive)`
+      )
+    ) {
       return;
     }
+    const remaining = openAlbum.file_ids.filter((id) => !selectedInAlbum.has(id));
     await apiFetch(`/share/album/${openAlbum.id}`, {
       method: "PATCH",
       body: JSON.stringify({
@@ -159,7 +170,29 @@ export function AlbumsPanel({
         file_ids: remaining,
       }),
     });
+    setSelectedInAlbum(new Set());
     await loadData();
+  };
+
+  const handleAddSelectedToAlbum = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!openAlbum || selectedToAdd.size === 0) return;
+    setSavingAlbum(true);
+    try {
+      const merged = Array.from(new Set([...openAlbum.file_ids, ...Array.from(selectedToAdd)]));
+      await apiFetch(`/share/album/${openAlbum.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          title: openAlbum.title,
+          file_ids: merged,
+        }),
+      });
+      setShowAddPicker(false);
+      setSelectedToAdd(new Set());
+      await loadData();
+    } finally {
+      setSavingAlbum(false);
+    }
   };
 
   const handleCreateAlbum = async (e: React.FormEvent) => {
@@ -194,6 +227,10 @@ export function AlbumsPanel({
   // Inside Album View
   if (openAlbum) {
     const albumFiles = allMedia.filter((f) => openAlbum.file_ids.includes(f.id));
+    const availableToAdd = allMedia.filter((f) => !openAlbum.file_ids.includes(f.id));
+    const allSelectedInAlbum =
+      albumFiles.length > 0 && selectedInAlbum.size === albumFiles.length;
+
     return (
       <section className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/60 px-4 py-3">
@@ -203,6 +240,7 @@ export function AlbumsPanel({
               onClick={() => {
                 setOpenAlbum(null);
                 setEditingTitle(false);
+                setSelectedInAlbum(new Set());
               }}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
             >
@@ -253,7 +291,50 @@ export function AlbumsPanel({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedToAdd(new Set());
+                setShowAddPicker(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add Photos / Videos
+            </button>
+
+            {albumFiles.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (allSelectedInAlbum) {
+                    setSelectedInAlbum(new Set());
+                  } else {
+                    setSelectedInAlbum(new Set(albumFiles.map((f) => f.id)));
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              >
+                {allSelectedInAlbum ? (
+                  <CheckSquare className="h-3.5 w-3.5 text-sky-400" />
+                ) : (
+                  <Square className="h-3.5 w-3.5" />
+                )}
+                {allSelectedInAlbum ? "Clear" : "Select All"}
+              </button>
+            )}
+
+            {selectedInAlbum.size > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleRemoveSelectedFromAlbum()}
+                title="Removes only from this album (keeps files in Photos & Drive)"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
+              >
+                <X className="h-3.5 w-3.5" /> Remove from Album ({selectedInAlbum.size})
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => void handleCopy(openAlbum)}
@@ -282,22 +363,39 @@ export function AlbumsPanel({
               onClick={() => void handleDeleteAlbum(openAlbum)}
               className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
             >
-              <Trash2 className="h-3.5 w-3.5" /> Delete
+              <Trash2 className="h-3.5 w-3.5" /> Delete Album
             </button>
           </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-4">
           {albumFiles.length === 0 ? (
-            <p className="py-12 text-center text-sm text-slate-500">No items left in this album.</p>
+            <div className="py-12 text-center">
+              <p className="text-sm text-slate-400">No items in this album yet.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedToAdd(new Set());
+                  setShowAddPicker(true);
+                }}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Photos / Videos
+              </button>
+            </div>
           ) : (
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
               {albumFiles.map((item) => {
                 const isVideo = item.mime_type.startsWith("video/");
+                const isSelected = selectedInAlbum.has(item.id);
                 return (
                   <div
                     key={item.id}
-                    className="group relative aspect-square overflow-hidden rounded-xl border border-slate-800 bg-slate-950"
+                    className={`group relative aspect-square overflow-hidden rounded-xl border bg-slate-950 transition ${
+                      isSelected
+                        ? "border-sky-400 ring-2 ring-sky-400/50"
+                        : "border-slate-800 hover:border-slate-600"
+                    }`}
                   >
                     <button
                       type="button"
@@ -308,11 +406,23 @@ export function AlbumsPanel({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleRemoveFileFromAlbum(item.id)}
-                      title="Remove from album"
-                      className="absolute right-1.5 top-1.5 rounded-lg bg-slate-950/80 p-1.5 text-slate-300 opacity-0 transition group-hover:opacity-100 hover:bg-rose-600 hover:text-white"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedInAlbum((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(item.id)) next.delete(item.id);
+                          else next.add(item.id);
+                          return next;
+                        });
+                      }}
+                      aria-label={`Select ${item.name}`}
+                      className={`absolute left-2 top-2 flex h-6 w-6 items-center justify-center rounded-full border transition ${
+                        isSelected
+                          ? "border-sky-400 bg-sky-500 text-white"
+                          : "border-white/50 bg-black/50 text-transparent group-hover:text-white/75"
+                      }`}
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <Check className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 );
@@ -320,6 +430,87 @@ export function AlbumsPanel({
             </div>
           )}
         </div>
+
+        {/* Add Photos / Videos to Album Modal */}
+        {showAddPicker && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+            <form
+              onSubmit={handleAddSelectedToAlbum}
+              className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Add Photos / Videos to &quot;{openAlbum.title}&quot;
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowAddPicker(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4">
+                {availableToAdd.length === 0 ? (
+                  <p className="py-10 text-center text-xs text-slate-500">
+                    All photos and videos from your Photos library are already in this album.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+                    {availableToAdd.map((item) => {
+                      const selected = selectedToAdd.has(item.id);
+                      const isVideo = item.mime_type.startsWith("video/");
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedToAdd((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(item.id)) next.delete(item.id);
+                              else next.add(item.id);
+                              return next;
+                            });
+                          }}
+                          className={`relative aspect-square overflow-hidden rounded-xl border transition ${
+                            selected
+                              ? "border-emerald-400 ring-2 ring-emerald-400/50"
+                              : "border-slate-800 hover:border-slate-600"
+                          }`}
+                        >
+                          <AuthThumb fileId={item.id} alt={item.name} isVideo={isVideo} />
+                          {selected && (
+                            <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-white">
+                              <Check className="h-3 w-3" />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
+                <button
+                  type="button"
+                  onClick={() => setShowAddPicker(false)}
+                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingAlbum || selectedToAdd.size === 0}
+                  className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  {savingAlbum ? "Adding..." : `Add Selected (${selectedToAdd.size})`}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
       </section>
     );
   }

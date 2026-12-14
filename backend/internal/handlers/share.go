@@ -436,9 +436,8 @@ func (h *ShareHandler) UpdateAlbum(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = "Shared Album"
 	}
-	if len(req.FileIDs) == 0 {
-		writeError(w, http.StatusBadRequest, "album must contain at least one file")
-		return
+	if req.FileIDs == nil {
+		req.FileIDs = []string{}
 	}
 	if err := h.Store.UpdateSharedAlbum(r.Context(), albumID, uid, title, req.FileIDs); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
