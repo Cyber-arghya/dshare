@@ -546,3 +546,104 @@ func (h *ShareHandler) DownloadAlbumZip(w http.ResponseWriter, r *http.Request) 
 		resp.Body.Close()
 	}
 }
+
+type importAlbumRequest struct {
+	Password string   `json:"password"`
+	FileIDs  []string `json:"file_ids"`
+}
+
+// ImportAlbumToVault copies a shared album's photos/videos directly into the authenticated user's Dshare Vault.
+func (h *ShareHandler) ImportAlbumToVault(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	token := chi.URLParam(r, "token")
+
+	var req importAlbumRequest
+	_ = decodeJSON(r, &req)
+	if req.Password != "" && r.Header.Get("X-Share-Password") == "" {
+		r.Header.Set("X-Share-Password", req.Password)
+	}
+
+	album, statusCode, errMsg := h.verifyAlbumAccess(r, token)
+	if statusCode != http.StatusOK {
+		writeError(w, statusCode, errMsg)
+		return
+	}
+
+	selected := make(map[string]struct{}, len(req.FileIDs))
+	for _, id := range req.FileIDs {
+		if id != "" {
+			selected[id] = struct{}{}
+		}
+	}
+
+	var toCopy []db.FileRecord
+	var totalBytes int64
+	for _, f := range album.Files {
+		if len(selected) > 0 {
+			if _, ok := selected[f.ID]; !ok {
+				continue
+			}
+		}
+		toCopy = append(toCopy, f)
+		totalBytes += f.SizeBytes
+	}
+	if len(toCopy) == 0 {
+		writeError(w, http.StatusBadRequest, "no files selected to import")
+		return
+	}
+
+	user, err := h.Store.GetUserByID(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "user not found")
+		return
+	}
+	if user.StorageUsedBytes+totalBytes > user.StorageQuotaBytes {
+		writeError(w, http.StatusInsufficientStorage, "insufficient storage quota")
+		return
+	}
+
+	folderName := strings.TrimSpace(album.Album.Title)
+	if folderName == "" {
+		folderName = "Imported Album"
+	}
+	newDriveFolderID, err := h.Drive.CreateFolder(r.Context(), folderName, user.DriveRootFolderID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "failed to create destination folder")
+		return
+	}
+	dbFolder, err := h.Store.CreateFolderRecord(r.Context(), uid, nil, newDriveFolderID, folderName)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save destination folder")
+		return
+	}
+
+	importedCount := 0
+	for _, f := range toCopy {
+		newDriveID, err := h.Drive.CopyFile(r.Context(), f.DriveFileID, f.Name, newDriveFolderID)
+		if err != nil {
+			continue
+		}
+		isMedia := strings.HasPrefix(strings.ToLower(f.MimeType), "image/") ||
+			strings.HasPrefix(strings.ToLower(f.MimeType), "video/")
+		if _, err := h.Store.InsertFileAndIncrementUsage(r.Context(), db.FileRecord{
+			UserID:         uid,
+			ParentFolderID: &dbFolder.ID,
+			DriveFileID:    newDriveID,
+			Name:           f.Name,
+			MimeType:       f.MimeType,
+			SizeBytes:      f.SizeBytes,
+			FileHash:       f.FileHash,
+			IsPhoto:        isMedia,
+			TakenAt:        f.TakenAt,
+		}); err == nil {
+			importedCount++
+		}
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"status":         "imported",
+		"folder_id":      dbFolder.ID,
+		"folder_name":    folderName,
+		"imported_count": importedCount,
+	})
+}

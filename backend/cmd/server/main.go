@@ -143,6 +143,7 @@ func main() {
 		r.Post("/share/album", shareHandler.CreateAlbumShare)
 		r.Patch("/share/album/{id}", shareHandler.UpdateAlbum)
 		r.Delete("/share/album/{id}", shareHandler.RevokeAlbum)
+		r.Post("/a/{token}/import", shareHandler.ImportAlbumToVault)
 		r.Delete("/share/{id}", shareHandler.RevokeMyShare)
 
 		r.Get("/migrate/google/connect", migrateHandler.ConnectGoogle)
