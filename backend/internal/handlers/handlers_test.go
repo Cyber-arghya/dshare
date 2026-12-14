@@ -88,7 +88,16 @@ func (m *mockStore) GetSystemStats(ctx context.Context) (*db.SystemStats, error)
 	return &db.SystemStats{TotalUsers: int64(len(m.users))}, nil
 }
 
-func (m *mockStore) CreateInvite(ctx context.Context, code string, quotaBytes int64) error {
+func (m *mockStore) CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time) error {
+	return nil
+}
+func (m *mockStore) UpdateUserRole(ctx context.Context, userID, role string) error {
+	return nil
+}
+func (m *mockStore) SetResetToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error {
+	return nil
+}
+func (m *mockStore) ResetPasswordByToken(ctx context.Context, tokenHash, newPasswordHash string) error {
 	return nil
 }
 func (m *mockStore) RegisterWithInvite(ctx context.Context, email, passwordHash, inviteCode, driveRootFolderID string) (*db.User, error) {
@@ -342,6 +351,9 @@ func (m *mockDrive) OpenDownloadStream(ctx context.Context, driveFileID, rangeHe
 		Header:     http.Header{"Content-Type": []string{"text/plain"}},
 		Body:       io.NopCloser(strings.NewReader("hello private cloud")),
 	}, nil
+}
+func (m *mockDrive) GetDriveQuota(ctx context.Context) (*gdrive.DriveQuota, error) {
+	return &gdrive.DriveQuota{Limit: 5000000000000, Usage: 1000000}, nil
 }
 func (m *mockDrive) OpenThumbnailStream(ctx context.Context, driveFileID string) (*http.Response, error) {
 	return nil, nil

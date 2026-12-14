@@ -1,13 +1,17 @@
 package handlers
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/dshare/private-cloud/internal/db"
 	"github.com/dshare/private-cloud/internal/gdrive"
+	"github.com/dshare/private-cloud/internal/security"
 )
 
 // AdminHandler provides multi-user management, quota control, and system stats.
@@ -17,16 +21,26 @@ type AdminHandler struct {
 }
 
 type updateUserRequest struct {
-	StorageQuotaBytes *int64 `json:"storage_quota_bytes"`
-	IsActive          *bool  `json:"is_active"`
+	StorageQuotaBytes *int64  `json:"storage_quota_bytes"`
+	IsActive          *bool   `json:"is_active"`
+	Role              *string `json:"role"`
 }
 
-// GetStats returns aggregate user, file, share, and storage usage metrics.
+// GetStats returns aggregate user, file, share, and real Master Google Drive storage metrics.
 func (h *AdminHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 	stats, err := h.Store.GetSystemStats(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load system stats")
 		return
+	}
+	if h.Drive != nil && h.Drive.IsConfigured() {
+		if dq, err := h.Drive.GetDriveQuota(r.Context()); err == nil && dq != nil {
+			stats.DriveLimitBytes = dq.Limit
+			stats.DriveUsedBytes = dq.Usage
+			if dq.Limit > dq.Usage {
+				stats.DriveFreeBytes = dq.Limit - dq.Usage
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, stats)
 }
@@ -44,9 +58,10 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
 }
 
-// UpdateUser updates a user's storage quota and/or active status.
+// UpdateUser updates a user's storage quota, active status, or role (moderators may only adjust quota for standard users).
 func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
-	adminID, _ := UserIDFromContext(r.Context())
+	callerID, _ := UserIDFromContext(r.Context())
+	callerRole := RoleFromContext(r.Context())
 	targetID := chi.URLParam(r, "id")
 
 	var req updateUserRequest
@@ -55,8 +70,41 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	targetUser, err := h.Store.GetUserByID(r.Context(), targetID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+
+	if callerRole == "moderator" {
+		if req.IsActive != nil || req.Role != nil {
+			writeError(w, http.StatusForbidden, "moderators can only allocate user storage quotas")
+			return
+		}
+		if targetUser.Role != "user" {
+			writeError(w, http.StatusForbidden, "moderators cannot modify admin or moderator accounts")
+			return
+		}
+	}
+
+	if req.Role != nil {
+		role := *req.Role
+		if role != "admin" && role != "moderator" && role != "user" {
+			writeError(w, http.StatusBadRequest, "role must be admin, moderator, or user")
+			return
+		}
+		if targetID == callerID && role != "admin" {
+			writeError(w, http.StatusBadRequest, "cannot demote your own admin account")
+			return
+		}
+		if err := h.Store.UpdateUserRole(r.Context(), targetID, role); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to update user role")
+			return
+		}
+	}
+
 	if req.IsActive != nil {
-		if targetID == adminID && !*req.IsActive {
+		if targetID == callerID && !*req.IsActive {
 			writeError(w, http.StatusBadRequest, "cannot suspend your own admin account")
 			return
 		}
@@ -91,6 +139,32 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+// CreateResetLink mints a 24-hour one-time password reset token for a user.
+func (h *AdminHandler) CreateResetLink(w http.ResponseWriter, r *http.Request) {
+	targetID := chi.URLParam(r, "id")
+	if _, err := h.Store.GetUserByID(r.Context(), targetID); err != nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	rawToken, err := security.GenerateRandomHex(16)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate reset token")
+		return
+	}
+	sum := sha256.Sum256([]byte(rawToken))
+	tokenHash := hex.EncodeToString(sum[:])
+	expiresAt := time.Now().UTC().Add(24 * time.Hour)
+
+	if err := h.Store.SetResetToken(r.Context(), targetID, tokenHash, expiresAt); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save reset token")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"token":      rawToken,
+		"expires_at": expiresAt,
+	})
 }
 
 // DeleteUser removes a user and deletes their isolated Google Drive folder.

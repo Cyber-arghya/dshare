@@ -31,12 +31,14 @@ type User struct {
 
 // InviteRecord represents an invite code and its usage metadata.
 type InviteRecord struct {
-	Code               string    `json:"code"`
-	AssignedQuotaBytes int64     `json:"assigned_quota_bytes"`
-	IsUsed             bool      `json:"is_used"`
-	UsedBy             *string   `json:"used_by,omitempty"`
-	UsedByEmail        *string   `json:"used_by_email,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
+	Code               string     `json:"code"`
+	Label              *string    `json:"label,omitempty"`
+	AssignedQuotaBytes int64      `json:"assigned_quota_bytes"`
+	IsUsed             bool       `json:"is_used"`
+	UsedBy             *string    `json:"used_by,omitempty"`
+	UsedByEmail        *string    `json:"used_by_email,omitempty"`
+	ExpiresAt          *time.Time `json:"expires_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
 }
 
 // SystemStats summarizes storage and tenant counts for the admin console.
@@ -47,6 +49,9 @@ type SystemStats struct {
 	TotalUsedBytes   int64 `json:"total_used_bytes"`
 	TotalQuotaBytes  int64 `json:"total_quota_bytes"`
 	ActiveShareLinks int64 `json:"active_share_links"`
+	DriveLimitBytes  int64 `json:"drive_limit_bytes"`
+	DriveUsedBytes   int64 `json:"drive_used_bytes"`
+	DriveFreeBytes   int64 `json:"drive_free_bytes"`
 }
 
 // FileRecord represents a file or folder owned by a user.
@@ -161,7 +166,7 @@ type LinkedGmail struct {
 type Store interface {
 	GetSetting(ctx context.Context, key string) (string, error)
 	SetSetting(ctx context.Context, key, value string) error
-	CreateInvite(ctx context.Context, code string, quotaBytes int64) error
+	CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time) error
 	ListInvites(ctx context.Context) ([]InviteRecord, error)
 	DeleteInvite(ctx context.Context, code string) error
 	RegisterWithInvite(ctx context.Context, email, passwordHash, inviteCode, driveRootFolderID string) (*User, error)
@@ -171,7 +176,10 @@ type Store interface {
 	GetUserByID(ctx context.Context, userID string) (*User, error)
 	ListUsers(ctx context.Context) ([]User, error)
 	UpdateUserQuota(ctx context.Context, userID string, quotaBytes int64) error
+	UpdateUserRole(ctx context.Context, userID, role string) error
 	SetUserActive(ctx context.Context, userID string, isActive bool) error
+	SetResetToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error
+	ResetPasswordByToken(ctx context.Context, tokenHash, newPasswordHash string) error
 	DeleteUser(ctx context.Context, userID string) (string, error)
 	GetSystemStats(ctx context.Context) (*SystemStats, error)
 	ListFiles(ctx context.Context, userID string, parentFolderID *string) ([]FileRecord, error)
@@ -244,10 +252,10 @@ func (s *PgStore) Close() {
 	s.pool.Close()
 }
 
-func (s *PgStore) CreateInvite(ctx context.Context, code string, quotaBytes int64) error {
+func (s *PgStore) CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time) error {
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO invites (code, assigned_quota_bytes) VALUES ($1, $2)`,
-		code, quotaBytes,
+		`INSERT INTO invites (code, assigned_quota_bytes, label, expires_at) VALUES ($1, $2, $3, $4)`,
+		code, quotaBytes, label, expiresAt,
 	)
 	return err
 }
@@ -281,11 +289,15 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 
 	var quotaBytes int64
 	var isUsed bool
+	var expiresAt *time.Time
 	err = tx.QueryRow(ctx,
-		`SELECT assigned_quota_bytes, is_used FROM invites WHERE code = $1 FOR UPDATE`,
+		`SELECT assigned_quota_bytes, is_used, expires_at FROM invites WHERE code = $1 FOR UPDATE`,
 		inviteCode,
-	).Scan(&quotaBytes, &isUsed)
+	).Scan(&quotaBytes, &isUsed, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) || isUsed {
+		return nil, ErrInvalidInvite
+	}
+	if expiresAt != nil && time.Now().UTC().After(*expiresAt) {
 		return nil, ErrInvalidInvite
 	}
 	if err != nil {
@@ -430,10 +442,10 @@ func (s *PgStore) DeleteUser(ctx context.Context, userID string) (string, error)
 
 func (s *PgStore) ListInvites(ctx context.Context) ([]InviteRecord, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT i.code, i.assigned_quota_bytes, i.is_used, i.used_by, u.email, i.created_at
+		`SELECT i.code, i.label, i.assigned_quota_bytes, i.is_used, i.used_by, u.email, i.expires_at, i.created_at
 		 FROM invites i
 		 LEFT JOIN users u ON u.id = i.used_by
-		 WHERE i.is_used = FALSE
+		 WHERE i.is_used = FALSE AND (i.expires_at IS NULL OR i.expires_at > TIMEZONE('utc', NOW()))
 		 ORDER BY i.created_at DESC`,
 	)
 	if err != nil {
@@ -444,12 +456,53 @@ func (s *PgStore) ListInvites(ctx context.Context) ([]InviteRecord, error) {
 	var invites []InviteRecord
 	for rows.Next() {
 		var inv InviteRecord
-		if err := rows.Scan(&inv.Code, &inv.AssignedQuotaBytes, &inv.IsUsed, &inv.UsedBy, &inv.UsedByEmail, &inv.CreatedAt); err != nil {
+		if err := rows.Scan(&inv.Code, &inv.Label, &inv.AssignedQuotaBytes, &inv.IsUsed, &inv.UsedBy, &inv.UsedByEmail, &inv.ExpiresAt, &inv.CreatedAt); err != nil {
 			return nil, err
 		}
 		invites = append(invites, inv)
 	}
 	return invites, rows.Err()
+}
+
+func (s *PgStore) UpdateUserRole(ctx context.Context, userID, role string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE users SET role = $1 WHERE id = $2`, role, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) SetResetToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE users SET reset_token_hash = $1, reset_token_expires_at = $2 WHERE id = $3`,
+		tokenHash, expiresAt, userID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) ResetPasswordByToken(ctx context.Context, tokenHash, newPasswordHash string) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE users
+		 SET password_hash = $1, reset_token_hash = NULL, reset_token_expires_at = NULL
+		 WHERE reset_token_hash = $2 AND reset_token_expires_at > TIMEZONE('utc', NOW())`,
+		newPasswordHash, tokenHash,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PgStore) DeleteInvite(ctx context.Context, code string) error {

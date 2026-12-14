@@ -23,11 +23,18 @@ type DriveFileMetadata struct {
 	Parents  []string `json:"parents"`
 }
 
+// DriveQuota holds Master Google Drive storage quota metrics.
+type DriveQuota struct {
+	Limit int64 `json:"limit"`
+	Usage int64 `json:"usage"`
+}
+
 // DriveClient defines the Google Drive operations required by the backend.
 type DriveClient interface {
 	IsConfigured() bool
 	Configure(clientID, clientSecret, refreshToken string)
 	ExchangeAuthCode(ctx context.Context, clientID, clientSecret, code, redirectURI string) (string, error)
+	GetDriveQuota(ctx context.Context) (*DriveQuota, error)
 	FindOrCreateRootFolder(ctx context.Context, name string) (string, error)
 	CreateFolder(ctx context.Context, name, parentID string) (string, error)
 	InitResumableUpload(ctx context.Context, name, mimeType string, sizeBytes int64, parentID, origin string) (string, error)
@@ -572,4 +579,40 @@ func (g *GoogleDriveManager) OpenThumbnailStream(ctx context.Context, driveFileI
 	}
 	thumbReq.Header.Set("Authorization", "Bearer "+token)
 	return g.httpClient.Do(thumbReq)
+}
+
+func (g *GoogleDriveManager) GetDriveQuota(ctx context.Context) (*DriveQuota, error) {
+	token, err := g.GetAccessToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/about?fields=storageQuota", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	res, err := g.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("drive quota lookup failed (%d)", res.StatusCode)
+	}
+
+	var parsed struct {
+		StorageQuota struct {
+			Limit int64 `json:"limit,string"`
+			Usage int64 `json:"usage,string"`
+		} `json:"storageQuota"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&parsed); err != nil {
+		return nil, err
+	}
+	return &DriveQuota{
+		Limit: parsed.StorageQuota.Limit,
+		Usage: parsed.StorageQuota.Usage,
+	}, nil
 }

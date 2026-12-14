@@ -62,6 +62,8 @@ func main() {
 		Store:               store,
 		Drive:               driveClient,
 		MasterDriveFolderID: cfg.MasterDriveFolderID,
+		GoogleClientID:      cfg.GoogleClientID,
+		GoogleClientSecret:  cfg.GoogleClientSecret,
 		JWTSecret:           cfg.JWTSecret,
 		JWTExpiry:           time.Duration(cfg.JWTExpirationHours) * time.Hour,
 		BootstrapSecret:     cfg.AdminBootstrapSecret,
@@ -102,6 +104,9 @@ func main() {
 	r.Post("/auth/bootstrap-admin", authHandler.BootstrapAdmin)
 	r.Post("/auth/register", authHandler.Register)
 	r.Post("/auth/login", authHandler.Login)
+	r.Post("/auth/reset-password", authHandler.ResetPassword)
+	r.Get("/auth/google/login", authHandler.GoogleLogin)
+	r.Get("/auth/google/callback", authHandler.GoogleCallback)
 	r.Get("/s/{token}", shareHandler.GetShareInfo)
 	r.Get("/s/{token}/download", shareHandler.DownloadShareLink)
 	r.Get("/a/{token}", shareHandler.GetAlbumInfo)
@@ -114,7 +119,7 @@ func main() {
 
 	// Authenticated routes
 	r.Group(func(r chi.Router) {
-		r.Use(handlers.RequireAuth(cfg.JWTSecret))
+		r.Use(handlers.RequireAuth(cfg.JWTSecret, store))
 
 		r.Get("/auth/me", authHandler.Me)
 
@@ -161,16 +166,22 @@ func main() {
 		r.Get("/migrate/jobs", migrateHandler.ListJobs)
 		r.Get("/migrate/status/{job_id}", migrateHandler.StreamStatus)
 
-		// Admin-only routes
+		// Admin & Moderator routes (Moderator can allocate quotas & manage invites)
 		r.Group(func(r chi.Router) {
-			r.Use(handlers.RequireAdmin)
+			r.Use(handlers.RequireAdminOrMod)
 			r.Get("/admin/stats", adminHandler.GetStats)
 			r.Get("/admin/users", adminHandler.ListUsers)
 			r.Patch("/admin/users/{id}", adminHandler.UpdateUser)
-			r.Delete("/admin/users/{id}", adminHandler.DeleteUser)
 			r.Get("/admin/invites", adminHandler.ListInvites)
 			r.Post("/admin/invites", authHandler.CreateInvite)
 			r.Delete("/admin/invites/{code}", adminHandler.RevokeInvite)
+		})
+
+		// Admin-only routes (delete users & issue password reset links)
+		r.Group(func(r chi.Router) {
+			r.Use(handlers.RequireAdmin)
+			r.Delete("/admin/users/{id}", adminHandler.DeleteUser)
+			r.Post("/admin/users/{id}/reset-link", adminHandler.CreateResetLink)
 		})
 	})
 

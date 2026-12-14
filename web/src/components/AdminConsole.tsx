@@ -3,11 +3,14 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   Ban,
+  Check,
   CheckCircle2,
   Copy,
   HardDrive,
+  KeyRound,
   Link2,
   RefreshCw,
+  Search,
   Trash2,
   UserPlus,
   Users,
@@ -21,9 +24,11 @@ interface AdminUser extends User {
 
 interface InviteItem {
   code: string;
+  label?: string | null;
   assigned_quota_bytes: number;
   is_used: boolean;
   used_by_email?: string;
+  expires_at?: string | null;
   created_at: string;
 }
 
@@ -34,15 +39,31 @@ interface SystemStats {
   total_used_bytes: number;
   total_quota_bytes: number;
   active_share_links: number;
+  drive_limit_bytes: number;
+  drive_used_bytes: number;
+  drive_free_bytes: number;
 }
 
-export function AdminConsole({ currentAdminId }: { currentAdminId: string }) {
+export function AdminConsole({
+  currentAdminId,
+  currentRole = "admin",
+}: {
+  currentAdminId: string;
+  currentRole?: "admin" | "moderator" | "user";
+}) {
+  const isAdmin = currentRole === "admin";
   const [stats, setStats] = useState<SystemStats | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [invites, setInvites] = useState<InviteItem[]>([]);
   const [inviteQuotaGB, setInviteQuotaGB] = useState("500");
+  const [inviteLabel, setInviteLabel] = useState("");
+  const [inviteExpiryHours, setInviteExpiryHours] = useState("0");
   const [editingQuota, setEditingQuota] = useState<Record<string, string>>({});
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [resetCopiedId, setResetCopiedId] = useState<string | null>(null);
+  const [userSearch, setUserSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "suspended">("all");
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -75,11 +96,18 @@ export function AdminConsole({ currentAdminId }: { currentAdminId: string }) {
 
   const handleMintInvite = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError(null);
     const gb = Number(inviteQuotaGB) || 500;
+    const hours = Number(inviteExpiryHours) || 0;
     await apiFetch("/admin/invites", {
       method: "POST",
-      body: JSON.stringify({ quota_bytes: gb * 1024 * 1024 * 1024 }),
+      body: JSON.stringify({
+        quota_bytes: gb * 1024 * 1024 * 1024,
+        label: inviteLabel.trim() || undefined,
+        expires_in_hours: hours > 0 ? hours : undefined,
+      }),
     });
+    setInviteLabel("");
     await loadAll();
   };
 
@@ -90,178 +118,323 @@ export function AdminConsole({ currentAdminId }: { currentAdminId: string }) {
     await loadAll();
   };
 
-  const handleUpdateQuota = async (userId: string) => {
-    const gb = Number(editingQuota[userId]);
-    if (!gb || gb <= 0) return;
-    await apiFetch(`/admin/users/${userId}`, {
-      method: "PATCH",
-      body: JSON.stringify({ storage_quota_bytes: gb * 1024 * 1024 * 1024 }),
-    });
-    await loadAll();
-  };
-
-  const handleToggleActive = async (usr: AdminUser) => {
-    await apiFetch(`/admin/users/${usr.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ is_active: !usr.is_active }),
-    });
-    await loadAll();
-  };
-
-  const handleDeleteUser = async (usr: AdminUser) => {
-    if (!confirm(`Delete user "${usr.email}" and their Drive folder permanently?`)) {
-      return;
-    }
-    await apiFetch(`/admin/users/${usr.id}`, { method: "DELETE" });
-    await loadAll();
-  };
-
-  const copyCode = async (code: string) => {
-    await navigator.clipboard.writeText(code);
+  const handleCopyInviteLink = async (code: string) => {
+    const link = `${window.location.origin}/?invite=${encodeURIComponent(code)}`;
+    await navigator.clipboard.writeText(link);
     setCopiedCode(code);
     setTimeout(() => setCopiedCode(null), 1500);
   };
 
+  const handleUpdateQuota = async (userId: string) => {
+    setError(null);
+    const gb = Number(editingQuota[userId]);
+    if (!gb || gb <= 0) return;
+    try {
+      await apiFetch(`/admin/users/${userId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ storage_quota_bytes: gb * 1024 * 1024 * 1024 }),
+      });
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleRoleChange = async (userId: string, role: string) => {
+    setError(null);
+    try {
+      await apiFetch(`/admin/users/${userId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ role }),
+      });
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleToggleActive = async (user: AdminUser) => {
+    setError(null);
+    try {
+      await apiFetch(`/admin/users/${user.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: !user.is_active }),
+      });
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleCreateResetLink = async (user: AdminUser) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{ token: string; expires_at: string }>(
+        `/admin/users/${user.id}/reset-link`,
+        { method: "POST" }
+      );
+      const url = `${window.location.origin}/reset?token=${encodeURIComponent(res.token)}`;
+      await navigator.clipboard.writeText(url);
+      setResetCopiedId(user.id);
+      setNotice(`1-time password reset link copied for ${user.email} (expires in 24h).`);
+      setTimeout(() => setResetCopiedId(null), 2000);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleDeleteUser = async (user: AdminUser) => {
+    if (!confirm(`Permanently delete ${user.email} and their Drive folder?`)) return;
+    try {
+      await apiFetch(`/admin/users/${user.id}`, { method: "DELETE" });
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const filteredUsers = users.filter((u) => {
+    if (statusFilter === "active" && !u.is_active) return false;
+    if (statusFilter === "suspended" && u.is_active) return false;
+    if (userSearch.trim()) {
+      return u.email.toLowerCase().includes(userSearch.trim().toLowerCase());
+    }
+    return true;
+  });
+
   if (loading) {
-    return <p className="p-6 text-center text-sm text-slate-400">Loading Admin Console...</p>;
+    return <p className="p-8 text-center text-sm text-slate-400">Loading Admin Console...</p>;
   }
 
   return (
     <div className="space-y-6">
       {error && (
-        <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-300">
           {error}
-        </p>
+        </div>
+      )}
+      {notice && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-200">
+          {notice}
+        </div>
       )}
 
       {/* System Stats */}
       {stats && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
             <div className="flex items-center gap-2 text-xs text-slate-400">
               <Users className="h-4 w-4 text-sky-400" /> Users
             </div>
-            <p className="mt-1 text-xl font-bold text-slate-100">
+            <p className="mt-2 text-2xl font-bold text-slate-100">
               {stats.active_users} / {stats.total_users}
             </p>
-            <p className="text-[11px] text-slate-500">Active / Total</p>
+            <p className="text-xs text-slate-500">Active / Total</p>
           </div>
+
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
             <div className="flex items-center gap-2 text-xs text-slate-400">
-              <HardDrive className="h-4 w-4 text-emerald-400" /> Pool Used
+              <HardDrive className="h-4 w-4 text-emerald-400" /> Pool Allocated
             </div>
-            <p className="mt-1 text-xl font-bold text-slate-100">
+            <p className="mt-2 text-2xl font-bold text-slate-100">
               {formatBytes(stats.total_used_bytes)}
             </p>
-            <p className="text-[11px] text-slate-500">
+            <p className="text-xs text-slate-500">
               of {formatBytes(stats.total_quota_bytes)} allocated
             </p>
           </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-            <div className="text-xs text-slate-400">Stored Files</div>
-            <p className="mt-1 text-xl font-bold text-slate-100">{stats.total_files}</p>
-            <p className="text-[11px] text-slate-500">Across all vaults</p>
-          </div>
+
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
             <div className="flex items-center gap-2 text-xs text-slate-400">
-              <Link2 className="h-4 w-4 text-amber-400" /> Active Shares
+              <HardDrive className="h-4 w-4 text-indigo-400" /> Real Master Drive
             </div>
-            <p className="mt-1 text-xl font-bold text-slate-100">{stats.active_share_links}</p>
-            <p className="text-[11px] text-slate-500">Unexpired links</p>
+            <p className="mt-2 text-2xl font-bold text-slate-100">
+              {stats.drive_limit_bytes > 0 ? formatBytes(stats.drive_free_bytes) : "N/A"}
+            </p>
+            <p className="text-xs text-slate-500">
+              {stats.drive_limit_bytes > 0
+                ? `Free of ${formatBytes(stats.drive_limit_bytes)}`
+                : "Drive quota unavailable"}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <HardDrive className="h-4 w-4 text-amber-400" /> Stored Files
+            </div>
+            <p className="mt-2 text-2xl font-bold text-slate-100">{stats.total_files}</p>
+            <p className="text-xs text-slate-500">Across all vaults</p>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <Link2 className="h-4 w-4 text-purple-400" /> Active Shares
+            </div>
+            <p className="mt-2 text-2xl font-bold text-slate-100">{stats.active_share_links}</p>
+            <p className="text-xs text-slate-500">Unexpired links</p>
           </div>
         </div>
       )}
 
       {/* User Management */}
       <section className="rounded-xl border border-slate-800 bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
-          <h2 className="text-sm font-semibold text-slate-100">User Management</h2>
-          <button
-            type="button"
-            onClick={() => void loadAll()}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
-          >
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
+          <h2 className="text-sm font-semibold text-slate-100">
+            User Management ({filteredUsers.length})
+          </h2>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search email..."
+                className="rounded-lg border border-slate-700 bg-slate-950 py-1 pl-8 pr-2.5 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+
+            <select
+              value={statusFilter}
+              onChange={(e) =>
+                setStatusFilter(e.target.value as "all" | "active" | "suspended")
+              }
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200 focus:outline-none"
+            >
+              <option value="all">All Status</option>
+              <option value="active">Active</option>
+              <option value="suspended">Suspended</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh
+            </button>
+          </div>
         </div>
 
         <div className="divide-y divide-slate-800">
-          {users.map((usr) => {
-            const isSelf = usr.id === currentAdminId;
+          {filteredUsers.map((u) => {
+            const canEditQuota = isAdmin || u.role === "user";
             return (
               <div
-                key={usr.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                key={u.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
               >
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-medium text-slate-100">
-                      {usr.email}
-                    </span>
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">
-                      {usr.role}
-                    </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-slate-100">{u.email}</span>
                     <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                        usr.is_active
-                          ? "bg-emerald-500/10 text-emerald-400"
-                          : "bg-rose-500/10 text-rose-400"
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                        u.role === "admin"
+                          ? "bg-amber-500/20 text-amber-300"
+                          : u.role === "moderator"
+                            ? "bg-sky-500/20 text-sky-300"
+                            : "bg-slate-800 text-slate-300"
                       }`}
                     >
-                      {usr.is_active ? "Active" : "Suspended"}
+                      {u.role}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        u.is_active
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "bg-rose-500/15 text-rose-300"
+                      }`}
+                    >
+                      {u.is_active ? "Active" : "Suspended"}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-500">
-                    Used: {formatBytes(usr.storage_used_bytes)} /{" "}
-                    {formatBytes(usr.storage_quota_bytes)}
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Used: {formatBytes(u.storage_used_bytes)} / {formatBytes(u.storage_quota_bytes)} · Joined{" "}
+                    {new Date(u.created_at).toLocaleDateString()}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="number"
-                    min="1"
-                    value={editingQuota[usr.id] ?? ""}
-                    onChange={(e) =>
-                      setEditingQuota((prev) => ({ ...prev, [usr.id]: e.target.value }))
-                    }
-                    className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
-                    aria-label={`Quota GB for ${usr.email}`}
-                  />
-                  <span className="text-xs text-slate-400">GB</span>
-                  <button
-                    type="button"
-                    onClick={() => void handleUpdateQuota(usr.id)}
-                    className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
-                  >
-                    Save Quota
-                  </button>
-
-                  {!isSelf && (
-                    <>
+                  {canEditQuota && (
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={1}
+                        value={editingQuota[u.id] ?? ""}
+                        onChange={(e) =>
+                          setEditingQuota((prev) => ({ ...prev, [u.id]: e.target.value }))
+                        }
+                        className="w-20 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
+                      />
+                      <span className="text-xs text-slate-500">GB</span>
                       <button
                         type="button"
-                        onClick={() => void handleToggleActive(usr)}
-                        title={usr.is_active ? "Suspend User" : "Activate User"}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
+                        onClick={() => void handleUpdateQuota(u.id)}
+                        className="rounded bg-slate-800 px-2 py-1 text-xs text-slate-200 hover:bg-slate-700"
                       >
-                        {usr.is_active ? (
+                        Save Quota
+                      </button>
+                    </div>
+                  )}
+
+                  {isAdmin && u.id !== currentAdminId && (
+                    <>
+                      <select
+                        value={u.role}
+                        onChange={(e) => void handleRoleChange(u.id, e.target.value)}
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+                      >
+                        <option value="user">User</option>
+                        <option value="moderator">Moderator</option>
+                        <option value="admin">Admin</option>
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleCreateResetLink(u)}
+                        title="Generate & copy 1-time password reset link"
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-xs text-sky-300 hover:bg-slate-800"
+                      >
+                        {resetCopiedId === u.id ? (
                           <>
-                            <Ban className="h-3.5 w-3.5 text-amber-400" /> Suspend
+                            <Check className="h-3.5 w-3.5 text-emerald-400" /> Copied
                           </>
                         ) : (
                           <>
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> Activate
+                            <KeyRound className="h-3.5 w-3.5" /> Reset PW
                           </>
                         )}
                       </button>
+
                       <button
                         type="button"
-                        onClick={() => void handleDeleteUser(usr)}
-                        title="Delete User"
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                        onClick={() => void handleToggleActive(u)}
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-xs ${
+                          u.is_active
+                            ? "border-slate-700 text-amber-300 hover:bg-slate-800"
+                            : "border-emerald-500/40 text-emerald-300 hover:bg-slate-800"
+                        }`}
                       >
-                        <Trash2 className="h-4 w-4" />
+                        {u.is_active ? (
+                          <>
+                            <Ban className="h-3.5 w-3.5" /> Suspend
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Activate
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteUser(u)}
+                        title="Delete user"
+                        className="rounded border border-slate-700 p-1.5 text-rose-400 hover:bg-slate-800"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </>
                   )}
@@ -272,24 +445,40 @@ export function AdminConsole({ currentAdminId }: { currentAdminId: string }) {
         </div>
       </section>
 
-      {/* Invite Manager */}
+      {/* Invite Codes */}
       <section className="rounded-xl border border-slate-800 bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
           <div className="flex items-center gap-2">
             <UserPlus className="h-4 w-4 text-amber-400" />
-            <h2 className="text-sm font-semibold text-slate-100">Invite Codes</h2>
+            <h2 className="text-sm font-semibold text-slate-100">Invite Links & Codes</h2>
           </div>
 
-          <form onSubmit={handleMintInvite} className="flex items-center gap-2">
+          <form onSubmit={handleMintInvite} className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={inviteLabel}
+              onChange={(e) => setInviteLabel(e.target.value)}
+              placeholder="Label (e.g. For Rahim)"
+              className="w-36 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
+            />
             <input
               type="number"
-              min="1"
+              min={1}
               value={inviteQuotaGB}
               onChange={(e) => setInviteQuotaGB(e.target.value)}
-              className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
-              aria-label="Invite quota in GB"
+              className="w-20 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
             />
             <span className="text-xs text-slate-400">GB</span>
+            <select
+              value={inviteExpiryHours}
+              onChange={(e) => setInviteExpiryHours(e.target.value)}
+              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+            >
+              <option value="0">Never expires</option>
+              <option value="24">Expires in 24h</option>
+              <option value="168">Expires in 7d</option>
+              <option value="720">Expires in 30d</option>
+            </select>
             <button
               type="submit"
               className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
@@ -301,45 +490,44 @@ export function AdminConsole({ currentAdminId }: { currentAdminId: string }) {
 
         <div className="divide-y divide-slate-800">
           {invites.length === 0 ? (
-            <p className="p-6 text-center text-xs text-slate-500">No invites generated yet.</p>
+            <p className="p-6 text-center text-xs text-slate-500">No active invites.</p>
           ) : (
             invites.map((inv) => (
               <div
                 key={inv.code}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5"
+                className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <code className="font-mono text-xs text-sky-300">{inv.code}</code>
-                    <button
-                      type="button"
-                      onClick={() => void copyCode(inv.code)}
-                      className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-                      title="Copy invite code"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                    </button>
-                    {copiedCode === inv.code && (
-                      <span className="text-[10px] text-emerald-400">Copied</span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-500">
-                    Quota: {formatBytes(inv.assigned_quota_bytes)} ·{" "}
-                    {inv.is_used
-                      ? `Used by ${inv.used_by_email || "user"}`
-                      : "Available"}
-                  </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="rounded bg-slate-950 px-2 py-1 text-sky-300">{inv.code}</code>
+                  {inv.label && (
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200">
+                      {inv.label}
+                    </span>
+                  )}
+                  <span className="text-slate-400">{formatBytes(inv.assigned_quota_bytes)}</span>
+                  {inv.expires_at && (
+                    <span className="text-amber-300">
+                      Expires {new Date(inv.expires_at).toLocaleDateString()}
+                    </span>
+                  )}
                 </div>
-
-                {!inv.is_used && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyInviteLink(inv.code)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-slate-200 hover:bg-slate-800"
+                  >
+                    <Copy className="h-3 w-3" />
+                    {copiedCode === inv.code ? "Link Copied!" : "Copy Invite Link"}
+                  </button>
                   <button
                     type="button"
                     onClick={() => void handleRevokeInvite(inv.code)}
-                    className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-rose-300 hover:bg-slate-800"
+                    className="rounded border border-slate-700 px-2 py-1 text-rose-400 hover:bg-slate-800"
                   >
                     Revoke
                   </button>
-                )}
+                </div>
               </div>
             ))
           )}

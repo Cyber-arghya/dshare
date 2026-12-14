@@ -53,8 +53,26 @@ export default function HomePage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const t = params.get("tab");
-    if (t === "photos" || t === "albums" || t === "starred" || t === "import" || t === "shares" || t === "bin" || t === "admin") {
+    if (
+      t === "photos" ||
+      t === "albums" ||
+      t === "starred" ||
+      t === "import" ||
+      t === "shares" ||
+      t === "bin" ||
+      t === "admin"
+    ) {
       setActiveTab(t);
+    }
+    const invite = params.get("invite");
+    if (invite) {
+      setAuthMode("register");
+      setInviteCode(invite);
+    }
+    const authToken = params.get("auth_token");
+    if (authToken) {
+      setToken(authToken);
+      window.history.replaceState(window.history.state, "", "/");
     }
   }, []);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
@@ -338,6 +356,36 @@ export default function HomePage() {
             >
               {authMode === "login" ? "Unlock Vault" : "Create Account"}
             </button>
+
+            <div className="relative flex items-center py-1">
+              <div className="flex-grow border-t border-slate-800" />
+              <span className="mx-3 text-[11px] uppercase text-slate-500">or</span>
+              <div className="flex-grow border-t border-slate-800" />
+            </div>
+
+            <button
+              type="button"
+              onClick={async () => {
+                setAuthError(null);
+                try {
+                  const qs = new URLSearchParams({
+                    frontend_origin: window.location.origin,
+                  });
+                  if (authMode === "register" && inviteCode.trim()) {
+                    qs.set("invite", inviteCode.trim());
+                  }
+                  const res = await apiFetch<{ auth_url: string }>(
+                    `/auth/google/login?${qs.toString()}`
+                  );
+                  window.location.href = res.auth_url;
+                } catch (err) {
+                  setAuthError((err as Error).message);
+                }
+              }}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-950 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-800"
+            >
+              Continue with Google
+            </button>
           </form>
         </div>
       </main>
@@ -452,7 +500,7 @@ export default function HomePage() {
               >
                 <Trash2 className="h-3.5 w-3.5" /> Bin
               </button>
-              {user.role === "admin" && (
+              {(user.role === "admin" || user.role === "moderator") && (
                 <button
                   type="button"
                   onClick={() => switchTab("admin")}
@@ -462,7 +510,7 @@ export default function HomePage() {
                       : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  <Shield className="h-3.5 w-3.5" /> Admin
+                  <Shield className="h-3.5 w-3.5" /> {user.role === "admin" ? "Admin" : "Mod"}
                 </button>
               )}
             </div>
@@ -487,8 +535,8 @@ export default function HomePage() {
         </div>
       </header>
 
-      {user.role === "admin" && activeTab === "admin" ? (
-        <AdminConsole currentAdminId={user.id} />
+      {(user.role === "admin" || user.role === "moderator") && activeTab === "admin" ? (
+        <AdminConsole currentAdminId={user.id} currentRole={user.role} />
       ) : activeTab === "photos" ? (
         <PhotosPanel
           onPreview={(item, allMedia) => {

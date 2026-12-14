@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/dshare/private-cloud/internal/db"
 	"github.com/dshare/private-cloud/internal/security"
 )
 
@@ -27,8 +28,8 @@ func RoleFromContext(ctx context.Context) string {
 	return role
 }
 
-// RequireAuth validates the Bearer JWT and injects user claims into context.
-func RequireAuth(jwtSecret string) func(http.Handler) http.Handler {
+// RequireAuth validates the Bearer JWT, checks active status in DB (instant suspend revoke), and injects claims.
+func RequireAuth(jwtSecret string, store db.Store) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
@@ -43,8 +44,18 @@ func RequireAuth(jwtSecret string) func(http.Handler) http.Handler {
 				return
 			}
 
+			role := claims.Role
+			if store != nil {
+				user, err := store.GetUserByID(r.Context(), claims.UserID)
+				if err != nil || !user.IsActive {
+					writeError(w, http.StatusUnauthorized, "account is suspended or unavailable")
+					return
+				}
+				role = user.Role
+			}
+
 			ctx := context.WithValue(r.Context(), ctxUserIDKey, claims.UserID)
-			ctx = context.WithValue(ctx, ctxRoleKey, claims.Role)
+			ctx = context.WithValue(ctx, ctxRoleKey, role)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -55,6 +66,18 @@ func RequireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if RoleFromContext(r.Context()) != "admin" {
 			writeError(w, http.StatusForbidden, "admin access required")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RequireAdminOrMod allows admin or moderator roles.
+func RequireAdminOrMod(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		role := RoleFromContext(r.Context())
+		if role != "admin" && role != "moderator" {
+			writeError(w, http.StatusForbidden, "admin or moderator access required")
 			return
 		}
 		next.ServeHTTP(w, r)

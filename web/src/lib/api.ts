@@ -23,7 +23,7 @@ export async function ensureApiBase(): Promise<string> {
 export interface User {
   id: string;
   email: string;
-  role: "admin" | "user";
+  role: "admin" | "moderator" | "user";
   storage_quota_bytes: number;
   storage_used_bytes: number;
 }
