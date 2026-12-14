@@ -20,7 +20,8 @@ For full architectural context, codebase map, engineering invariants, and user m
 - **Multi-Gmail Migration & Google Takeout Importer:**
   - **Takeout `.zip` Import:** Streams ZIP64 archives directly in browser, reads `.json` `photoTakenTime` into `taken_at` without uploading `.json` clutter, and deduplicates via SHA-256 hash check.
   - **Safe Drive Link & Secondary Gmail OAuth:** Browse secondary Gmail Drives, download to PC, import to **5TB Vault** or **Direct Gmail -> Gmail Transfer** with **Pause / Resume / Stop / Delete** job controls.
-- **Multi-User Admin Console & Setup Wizard:** First-run browser Setup Wizard, per-user storage quota editing, user suspend/activate/delete, and one-time invite tokens.
+- **Multi-User Admin/Moderator Console & Setup Wizard:** First-run browser Setup Wizard, Google Sign-In, role-based **Admin / Moderator** invite pools with real-time **Max GB** validation, manual-refresh controls, Admin Notification Bell, self-service **Change Password**, and Login **Forgot Password?** reset requests.
+- **30-Day Free Trial, bKash Personal Portal, Wallet & Termux:API Auto-Verifier:** New users start with a 30-day free trial and auto-suspend if unpaid (`suspended_unpaid` users can still access Billing to reactivate). Supports 3-way bKash verification (`TrxID` + `Sender Phone` + `Sent Amount`) via Android **Termux:API** (`scripts/termux-setup.sh`), optional **Wallet-Only** deposits, overpayment **Wallet Balance** crediting (`Pay from Wallet`), screenshot proof uploads stored in Master Drive (`_Dshare_Payment_Proofs`), and Admin **Pending bKash Approvals**.
 
 ## Who Can Use Dshare & What You Need
 

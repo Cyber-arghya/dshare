@@ -94,20 +94,23 @@ Build a fast, secure, self-hosted **5TB Private Cloud** backed by a single maste
 ---
 
 ## 5. Complete Codebase Map
-- **Database:** [`db/schema.sql`](file:///c:/Users/worka/Desktop/Dshare/db/schema.sql) (`users`, `invites`, `settings`, `files`, `shared_links`, `shared_albums`, `linked_gmails`, `migration_jobs`)
+- **Database:** [`db/schema.sql`](file:///c:/Users/worka/Desktop/Dshare/db/schema.sql) (`users`, `invites`, `system_settings`, `files`, `shared_links`, `shared_albums`, `linked_gmails`, `migration_jobs`, `notifications`, `payments`, `bkash_sms_inbox`)
 - **Backend (`backend/`):**
-  - [`cmd/server/main.go`](file:///c:/Users/worka/Desktop/Dshare/backend/cmd/server/main.go) — Chi router, CORS, all public & `RequireAuth` / `RequireAdmin` routes
+  - [`cmd/server/main.go`](file:///c:/Users/worka/Desktop/Dshare/backend/cmd/server/main.go) — Chi router, CORS, public & `RequireAuth` / `RequireAdmin` / `RequireAdminOrMod` routes, `/scripts/{name}` Termux script hosting, hourly billing suspension worker
   - [`internal/config/config.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/config/config.go) — Env configuration
-  - [`internal/db/db.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/db/db.go) — `Store` interface & `PgStore` PostgreSQL implementation
+  - [`internal/db/db.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/db/db.go) — `Store` interface & `PgStore` PostgreSQL implementation (including 3-way bKash matching, overpayment wallet credit, and atomic `PayWithWallet`)
   - [`internal/gdrive/gdrive.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/gdrive/gdrive.go) — Google Drive API v3 client (resumable init, copy, stream, range, thumbnail, folder CRUD)
-  - [`internal/handlers/auth.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/auth.go), [`setup.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/setup.go), [`admin.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/admin.go), [`middleware.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/middleware.go)
+  - [`internal/handlers/auth.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/auth.go), [`setup.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/setup.go), [`admin.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/admin.go), [`billing.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/billing.go), [`middleware.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/middleware.go)
   - [`internal/handlers/files.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/files.go) — List, Photos, Starred, Trash, Upload Init/Complete, CheckHash, Move/Copy/Rename, Stream/Thumb
   - [`internal/handlers/share.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/share.go) — File shares, Album CRUD, Streaming ZIP (`/a/{token}/zip`), Vault Import (`/a/{token}/import`)
   - [`internal/handlers/migrate.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/migrate.go) — Multi-Gmail OAuth, Drive Link import, Direct Gmail-to-Gmail, Pause/Resume/Cancel/Delete jobs, Sidecar JSON timestamp extraction, `/a/{token}/import-gmail`
+- **Termux Scripts (`scripts/`):**
+  - [`scripts/termux-setup.sh`](file:///c:/Users/worka/Desktop/Dshare/scripts/termux-setup.sh), [`scripts/termux-bkash-forwarder.sh`](file:///c:/Users/worka/Desktop/Dshare/scripts/termux-bkash-forwarder.sh), [`scripts/termux-ssh-info.sh`](file:///c:/Users/worka/Desktop/Dshare/scripts/termux-ssh-info.sh)
 - **Frontend (`web/src/`):**
-  - [`app/page.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/app/page.tsx) — Auth shell, quota header, tab router (`vault`, `photos`, `albums`, `starred`, `import`, `shares`, `bin`, `admin`), `TransferProvider` + `TransferDrawer`
+  - [`app/page.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/app/page.tsx) — Auth shell (with Forgot Password request & Google Sign-In), quota header, Change Password modal, suspended reactivate portal, tab router (`vault`, `photos`, `albums`, `starred`, `import`, `shares`, `bin`, `payments`, `admin`)
   - [`app/s/[token]/page.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/app/s/[token]/page.tsx) & [`app/a/[token]/page.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/app/a/[token]/page.tsx) — Public file & album viewers
   - [`components/TransferContext.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/TransferContext.tsx) & [`components/TransferDrawer.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/TransferDrawer.tsx) — Global background upload/ZIP/migration queue + floating progress drawer
+  - [`components/BillingModal.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/BillingModal.tsx), [`BillingPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/BillingPanel.tsx), [`NotificationBell.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/NotificationBell.tsx) — bKash payment form (optional plan / Wallet Only + screenshot proof), Payments & Wallet tab, Admin notification bell
   - [`components/FileManager.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/FileManager.tsx), [`PhotosPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/PhotosPanel.tsx), [`AlbumsPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/AlbumsPanel.tsx), [`MySharesPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/MySharesPanel.tsx), [`MigrationPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/MigrationPanel.tsx), [`BinPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/BinPanel.tsx), [`StarredPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/StarredPanel.tsx), [`AdminConsole.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/AdminConsole.tsx)
   - [`lib/api.ts`](file:///c:/Users/worka/Desktop/Dshare/web/src/lib/api.ts), [`lib/uploader.ts`](file:///c:/Users/worka/Desktop/Dshare/web/src/lib/uploader.ts), [`lib/takeoutZip.ts`](file:///c:/Users/worka/Desktop/Dshare/web/src/lib/takeoutZip.ts)
 
@@ -117,10 +120,15 @@ Build a fast, secure, self-hosted **5TB Private Cloud** backed by a single maste
 
 ### For Admins
 1. Open `cloud.arghya.bond` (or `http://localhost:3000`). On first run, complete the **Setup Wizard** with Google OAuth Client ID/Secret and Master Drive folder ID.
-2. Go to the **Admin** tab to generate **one-time Invite Codes** with custom storage quotas (e.g., 100GB, 1TB) and manage existing users.
+2. Go to the **Admin** tab to generate **one-time Invite Codes** with custom storage quotas (real-time **Max allowed GB** validation prevents over-allocating Drive space), assign **Moderator** pools, or manage users (quotas, billing, reset PW links).
+3. **bKash & Termux:API Auto-Verifier:** Configure your Personal bKash Number and plan prices in **Admin -> bKash Payment Portal & Termux SMS Auto-Verifier**, copy `X-Webhook-Secret`, and run on Android Termux:
+   `curl -fsSL https://dshare-api.arghya.bond/scripts/termux-setup.sh | bash -s -- "<WEBHOOK_SECRET>"`
+4. Review offline/pending submissions in **Pending bKash Approvals** (**View Proof** from Master Drive `_Dshare_Payment_Proofs`, **Approve & Release**, or **Reject**).
 
 ### For Vault Users
-1. **Upload & Organize (`My Vault`):** Drag & drop files onto any folder or canvas, or paste images/files (`Ctrl+V`). Right-click or use `⋮` to Rename, Star, Share, Copy/Cut/Paste, or Move to Bin. Switch tabs freely — uploads continue in the bottom-right **Transfers** drawer with Pause/Resume/Stop.
+1. **30-Day Free Trial, Billing & Wallet (`Payments`):** New accounts get 30 days free; after expiry, unpaid accounts auto-suspend (`suspended_unpaid`) until paid. Submit bKash **TrxID + Sender Number + Sent Amount (+ optional Plan / Wallet Only & Screenshot Proof)** — Termux SMS auto-verifies matching `TrxID + Sender + Amount`, credits any overpayment to **Wallet**, and lets you pay future bills from Wallet (`Pay from Wallet`).
+2. **Account Security:** Use **Password** in the header to change your password (`POST /auth/change-password`) or **Forgot password?** on the Sign-In page to notify Admin for a 1-time reset link.
+3. **Upload & Organize (`My Vault`):** Drag & drop files onto any folder or canvas, or paste images/files (`Ctrl+V`). Right-click or use `⋮` to Rename, Star, Share, Copy/Cut/Paste, or Move to Bin. Switch tabs freely — uploads continue in the bottom-right **Transfers** drawer with Pause/Resume/Stop.
 2. **Photos (`Photos`):** Browse all photos & videos in a date-wise timeline. Select multiple items to **Move to Bin** or **Share as Album**.
 3. **Albums (`Albums`):** Click **Create Album** or open an existing album. Use **`+ Add Photos / Videos`** to add items, checkboxes + **`Remove from Album`** to curate safely, rename via the pencil icon, or copy the share link.
 4. **Import (`Import`):**
