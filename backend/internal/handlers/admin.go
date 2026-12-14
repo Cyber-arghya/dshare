@@ -24,6 +24,7 @@ type updateUserRequest struct {
 	StorageQuotaBytes *int64  `json:"storage_quota_bytes"`
 	IsActive          *bool   `json:"is_active"`
 	Role              *string `json:"role"`
+	CanOAuthMigrate   *bool   `json:"can_oauth_migrate"`
 }
 
 // GetStats returns aggregate user, file, share, and real Master Google Drive storage metrics.
@@ -77,12 +78,19 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if callerRole == "moderator" {
-		if req.IsActive != nil || req.Role != nil {
+		if req.IsActive != nil || req.Role != nil || req.CanOAuthMigrate != nil {
 			writeError(w, http.StatusForbidden, "moderators can only allocate user storage quotas")
 			return
 		}
 		if targetUser.Role != "user" {
 			writeError(w, http.StatusForbidden, "moderators cannot modify admin or moderator accounts")
+			return
+		}
+	}
+
+	if req.CanOAuthMigrate != nil {
+		if err := h.Store.SetUserOAuthMigrate(r.Context(), targetID, *req.CanOAuthMigrate); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to update gmail oauth permission")
 			return
 		}
 	}

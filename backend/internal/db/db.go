@@ -23,6 +23,7 @@ type User struct {
 	PasswordHash      string    `json:"-"`
 	Role              string    `json:"role"`
 	IsActive          bool      `json:"is_active"`
+	CanOAuthMigrate   bool      `json:"can_oauth_migrate"`
 	DriveRootFolderID string    `json:"drive_root_folder_id"`
 	StorageQuotaBytes int64     `json:"storage_quota_bytes"`
 	StorageUsedBytes  int64     `json:"storage_used_bytes"`
@@ -178,6 +179,7 @@ type Store interface {
 	UpdateUserQuota(ctx context.Context, userID string, quotaBytes int64) error
 	UpdateUserRole(ctx context.Context, userID, role string) error
 	SetUserActive(ctx context.Context, userID string, isActive bool) error
+	SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error
 	SetResetToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error
 	ResetPasswordByToken(ctx context.Context, tokenHash, newPasswordHash string) error
 	DeleteUser(ctx context.Context, userID string) (string, error)
@@ -269,11 +271,11 @@ func (s *PgStore) CountUsers(ctx context.Context) (int64, error) {
 func (s *PgStore) CreateAdminUser(ctx context.Context, email, passwordHash, driveRootFolderID string, quotaBytes int64) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO users (email, password_hash, role, drive_root_folder_id, storage_quota_bytes)
-		 VALUES ($1, $2, 'admin', $3, $4)
-		 RETURNING id, email, password_hash, role, is_active, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at`,
+		`INSERT INTO users (email, password_hash, role, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes)
+		 VALUES ($1, $2, 'admin', TRUE, $3, $4)
+		 RETURNING id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at`,
 		email, passwordHash, driveRootFolderID, quotaBytes,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -317,9 +319,9 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 	err = tx.QueryRow(ctx,
 		`INSERT INTO users (email, password_hash, role, drive_root_folder_id, storage_quota_bytes)
 		 VALUES ($1, $2, 'user', $3, $4)
-		 RETURNING id, email, password_hash, role, is_active, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at`,
+		 RETURNING id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at`,
 		email, passwordHash, driveRootFolderID, quotaBytes,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -341,10 +343,10 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 func (s *PgStore) GetUserByEmail(ctx context.Context, email string) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, email, password_hash, role, is_active, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
+		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
 		 FROM users WHERE email = $1`,
 		email,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -357,10 +359,10 @@ func (s *PgStore) GetUserByEmail(ctx context.Context, email string) (*User, erro
 func (s *PgStore) GetUserByID(ctx context.Context, userID string) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, email, password_hash, role, is_active, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
+		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
 		 FROM users WHERE id = $1`,
 		userID,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -390,7 +392,7 @@ func (s *PgStore) SetSetting(ctx context.Context, key, value string) error {
 
 func (s *PgStore) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, email, password_hash, role, is_active, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
+		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
 		 FROM users ORDER BY created_at ASC`,
 	)
 	if err != nil {
@@ -401,7 +403,7 @@ func (s *PgStore) ListUsers(ctx context.Context) ([]User, error) {
 	var users []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt); err != nil {
 			return nil, err
 		}
 		users = append(users, u)
@@ -462,6 +464,17 @@ func (s *PgStore) ListInvites(ctx context.Context) ([]InviteRecord, error) {
 		invites = append(invites, inv)
 	}
 	return invites, rows.Err()
+}
+
+func (s *PgStore) SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE users SET can_oauth_migrate = $1 WHERE id = $2`, allowed, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PgStore) UpdateUserRole(ctx context.Context, userID, role string) error {

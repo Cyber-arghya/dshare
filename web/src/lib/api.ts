@@ -24,6 +24,7 @@ export interface User {
   id: string;
   email: string;
   role: "admin" | "moderator" | "user";
+  can_oauth_migrate?: boolean;
   storage_quota_bytes: number;
   storage_used_bytes: number;
 }

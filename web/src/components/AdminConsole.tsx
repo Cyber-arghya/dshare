@@ -153,6 +153,19 @@ export function AdminConsole({
     }
   };
 
+  const handleToggleOAuthMigrate = async (user: AdminUser) => {
+    setError(null);
+    try {
+      await apiFetch(`/admin/users/${user.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ can_oauth_migrate: !user.can_oauth_migrate }),
+      });
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
   const handleToggleActive = async (user: AdminUser) => {
     setError(null);
     try {
@@ -381,6 +394,19 @@ export function AdminConsole({
 
                   {isAdmin && u.id !== currentAdminId && (
                     <>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleOAuthMigrate(u)}
+                        title="Allow + Add Gmail OAuth migration (uses 1 of 100 Google OAuth cap slots)"
+                        className={`rounded border px-2 py-1 text-xs font-medium ${
+                          u.can_oauth_migrate
+                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                            : "border-slate-700 text-slate-400 hover:bg-slate-800"
+                        }`}
+                      >
+                        Gmail OAuth: {u.can_oauth_migrate ? "ON" : "OFF"}
+                      </button>
+
                       <select
                         value={u.role}
                         onChange={(e) => void handleRoleChange(u.id, e.target.value)}

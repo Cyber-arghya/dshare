@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash VARCHAR(255) NOT NULL,
     role VARCHAR(50) NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'moderator', 'user')),
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    can_oauth_migrate BOOLEAN NOT NULL DEFAULT FALSE,
     reset_token_hash VARCHAR(128),
     reset_token_expires_at TIMESTAMP WITH TIME ZONE,
     drive_root_folder_id VARCHAR(255) NOT NULL,

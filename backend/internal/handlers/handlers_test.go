@@ -91,6 +91,9 @@ func (m *mockStore) GetSystemStats(ctx context.Context) (*db.SystemStats, error)
 func (m *mockStore) CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time) error {
 	return nil
 }
+func (m *mockStore) SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error {
+	return nil
+}
 func (m *mockStore) UpdateUserRole(ctx context.Context, userID, role string) error {
 	return nil
 }

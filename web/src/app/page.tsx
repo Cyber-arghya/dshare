@@ -573,6 +573,7 @@ export default function HomePage() {
           }}
           onViewVault={() => switchTab("vault")}
           onViewPhotos={() => switchTab("photos")}
+          canOAuthMigrate={Boolean(user.can_oauth_migrate || user.role === "admin")}
         />
       ) : activeTab === "shares" ? (
         <MySharesPanel />

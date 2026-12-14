@@ -102,6 +102,11 @@ func (h *MigrateHandler) resolveOAuthCreds(ctx context.Context) (string, string,
 // ConnectGoogle generates an OAuth2 consent URL for connecting a secondary Gmail account.
 func (h *MigrateHandler) ConnectGoogle(w http.ResponseWriter, r *http.Request) {
 	uid, _ := UserIDFromContext(r.Context())
+	user, err := h.Store.GetUserByID(r.Context(), uid)
+	if err != nil || (!user.CanOAuthMigrate && user.Role != "admin") {
+		writeError(w, http.StatusForbidden, "Gmail OAuth migration is restricted. Ask your admin to enable it for your account.")
+		return
+	}
 	cid, _, err := h.resolveOAuthCreds(r.Context())
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
