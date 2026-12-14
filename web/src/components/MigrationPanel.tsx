@@ -571,7 +571,7 @@ export function MigrationPanel({
                 onChange={(e) => setSkipTakeoutJSON(e.target.checked)}
                 className="rounded border-slate-700 bg-slate-950 text-emerald-500"
               />
-              <span>Skip .json metadata</span>
+              <span>Use .json for photo dates (don&apos;t upload .json)</span>
             </label>
             <label className="inline-flex cursor-pointer items-center gap-2">
               <input

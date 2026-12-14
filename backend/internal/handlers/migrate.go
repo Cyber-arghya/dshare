@@ -504,10 +504,92 @@ type startMigrationRequest struct {
 	MediaOnly            bool     `json:"media_only"`
 }
 
+func isTakeoutJSONItem(item sourceDriveItem) bool {
+	lowerName := strings.ToLower(item.Name)
+	lowerMime := strings.ToLower(item.MimeType)
+	return strings.HasSuffix(lowerName, ".json") || lowerMime == "application/json"
+}
+
+func isMediaMime(mime string) bool {
+	lower := strings.ToLower(mime)
+	return strings.HasPrefix(lower, "image/") || strings.HasPrefix(lower, "video/")
+}
+
+func indexFolderSidecars(children []sourceDriveItem) map[string]string {
+	idx := make(map[string]string)
+	for _, item := range children {
+		if isTakeoutJSONItem(item) {
+			idx[strings.ToLower(item.Name)] = item.ID
+		}
+	}
+	return idx
+}
+
+func findSidecarID(sidecars map[string]string, fileName string) string {
+	lower := strings.ToLower(fileName)
+	if id, ok := sidecars[lower+".json"]; ok {
+		return id
+	}
+	if id, ok := sidecars[lower+".supplemental-metadata.json"]; ok {
+		return id
+	}
+	return ""
+}
+
+func (h *MigrateHandler) readDriveTakeoutTakenAt(ctx context.Context, accessToken, jsonFileID string) *time.Time {
+	if jsonFileID == "" || accessToken == "" {
+		return nil
+	}
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s?alt=media", url.PathEscape(jsonFileID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	res, err := h.client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 64*1024))
+	if err != nil {
+		return nil
+	}
+	var parsed struct {
+		PhotoTakenTime *struct {
+			Timestamp string `json:"timestamp"`
+		} `json:"photoTakenTime"`
+		CreationTime *struct {
+			Timestamp string `json:"timestamp"`
+		} `json:"creationTime"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil
+	}
+	tsStr := ""
+	if parsed.PhotoTakenTime != nil && parsed.PhotoTakenTime.Timestamp != "" {
+		tsStr = parsed.PhotoTakenTime.Timestamp
+	} else if parsed.CreationTime != nil && parsed.CreationTime.Timestamp != "" {
+		tsStr = parsed.CreationTime.Timestamp
+	}
+	if tsStr == "" {
+		return nil
+	}
+	sec, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil || sec <= 0 {
+		return nil
+	}
+	t := time.Unix(sec, 0).UTC()
+	return &t
+}
+
 func shouldSkipForOptions(item sourceDriveItem, skipJSON, mediaOnly bool) bool {
 	lowerName := strings.ToLower(item.Name)
 	lowerMime := strings.ToLower(item.MimeType)
-	if skipJSON && (strings.HasSuffix(lowerName, ".json") || lowerMime == "application/json") {
+	if skipJSON && isTakeoutJSONItem(item) {
 		return true
 	}
 	if mediaOnly {
@@ -767,6 +849,7 @@ func (h *MigrateHandler) runServerToServerMigration(
 		item              sourceDriveItem
 		targetDBParent    *string
 		targetDriveParent string
+		sidecarFileID     string
 	}
 
 	selectedSet := make(map[string]struct{}, len(selectedIDs))
@@ -797,6 +880,7 @@ func (h *MigrateHandler) runServerToServerMigration(
 			return
 		}
 
+		sidecars := indexFolderSidecars(children)
 		for _, item := range children {
 			if isRootScan && len(selectedSet) > 0 {
 				if _, ok := selectedSet[item.ID]; !ok {
@@ -825,6 +909,7 @@ func (h *MigrateHandler) runServerToServerMigration(
 					item:              item,
 					targetDBParent:    cur.targetDBParent,
 					targetDriveParent: cur.targetDriveParent,
+					sidecarFileID:     findSidecarID(sidecars, item.Name),
 				})
 				totalBytes += item.Size
 			}
@@ -869,6 +954,12 @@ func (h *MigrateHandler) runServerToServerMigration(
 			continue
 		}
 
+		isMedia := isMediaMime(pf.item.MimeType)
+		var takenAt *time.Time
+		if isMedia && pf.sidecarFileID != "" {
+			takenAt = h.readDriveTakeoutTakenAt(ctx, sess.AccessToken, pf.sidecarFileID)
+		}
+
 		_, err := h.Store.InsertFileAndIncrementUsage(context.Background(), db.FileRecord{
 			UserID:         user.ID,
 			ParentFolderID: pf.targetDBParent,
@@ -876,7 +967,8 @@ func (h *MigrateHandler) runServerToServerMigration(
 			Name:           pf.item.Name,
 			MimeType:       pf.item.MimeType,
 			SizeBytes:      pf.item.Size,
-			IsPhoto:        strings.HasPrefix(pf.item.MimeType, "image/"),
+			IsPhoto:        isMedia,
+			TakenAt:        takenAt,
 		})
 		if err == nil {
 			_ = h.Store.IncrementMigrationProgress(context.Background(), jobID, pf.item.Size)
@@ -1260,6 +1352,7 @@ func (h *MigrateHandler) runMasterLinkImport(
 		item              sourceDriveItem
 		targetDBParent    *string
 		targetDriveParent string
+		sidecarFileID     string
 	}
 
 	var filesToCopy []plannedFile
@@ -1305,6 +1398,7 @@ func (h *MigrateHandler) runMasterLinkImport(
 				return
 			}
 
+			sidecars := indexFolderSidecars(children)
 			for _, item := range children {
 				if item.MimeType == "application/vnd.google-apps.folder" {
 					subDriveID, err := h.Drive.CreateFolder(ctx, item.Name, cur.targetDriveParent)
@@ -1321,6 +1415,7 @@ func (h *MigrateHandler) runMasterLinkImport(
 						item:              item,
 						targetDBParent:    cur.targetDBParent,
 						targetDriveParent: cur.targetDriveParent,
+						sidecarFileID:     findSidecarID(sidecars, item.Name),
 					})
 					totalBytes += item.Size
 				}
@@ -1347,6 +1442,12 @@ func (h *MigrateHandler) runMasterLinkImport(
 			}
 			continue
 		}
+		isMedia := isMediaMime(pf.item.MimeType)
+		var takenAt *time.Time
+		if isMedia && pf.sidecarFileID != "" {
+			takenAt = h.readDriveTakeoutTakenAt(ctx, masterToken, pf.sidecarFileID)
+		}
+
 		_, err := h.Store.InsertFileAndIncrementUsage(ctx, db.FileRecord{
 			UserID:         user.ID,
 			ParentFolderID: pf.targetDBParent,
@@ -1354,7 +1455,8 @@ func (h *MigrateHandler) runMasterLinkImport(
 			Name:           pf.item.Name,
 			MimeType:       pf.item.MimeType,
 			SizeBytes:      pf.item.Size,
-			IsPhoto:        strings.HasPrefix(pf.item.MimeType, "image/"),
+			IsPhoto:        isMedia,
+			TakenAt:        takenAt,
 		})
 		if err == nil {
 			_ = h.Store.IncrementMigrationProgress(ctx, jobID, pf.item.Size)
