@@ -61,7 +61,17 @@ CREATE TABLE IF NOT EXISTS shared_links (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
--- 6. MIGRATION JOBS TABLE
+-- 6. LINKED GMAILS TABLE (Persistent OAuth for Secondary Gmail Import)
+CREATE TABLE IF NOT EXISTS linked_gmails (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    email VARCHAR(255) NOT NULL,
+    refresh_token TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL,
+    UNIQUE(user_id, email)
+);
+
+-- 7. MIGRATION JOBS TABLE
 CREATE TABLE IF NOT EXISTS migration_jobs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,

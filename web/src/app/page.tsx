@@ -42,6 +42,20 @@ export default function HomePage() {
     drive_configured: boolean;
   } | null>(null);
   const [activeTab, setActiveTab] = useState<"vault" | "starred" | "import" | "shares" | "bin" | "admin">("vault");
+
+  const switchTab = (tab: "vault" | "starred" | "import" | "shares" | "bin" | "admin") => {
+    setActiveTab(tab);
+    const url = tab === "vault" ? "/" : `/?tab=${tab}`;
+    window.history.replaceState(window.history.state, "", url);
+  };
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const t = params.get("tab");
+    if (t === "starred" || t === "import" || t === "shares" || t === "bin" || t === "admin") {
+      setActiveTab(t);
+    }
+  }, []);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -355,7 +369,7 @@ export default function HomePage() {
             <div className="flex flex-1 overflow-x-auto rounded-lg border border-slate-700 bg-slate-950 p-0.5 sm:flex-initial">
               <button
                 type="button"
-                onClick={() => setActiveTab("vault")}
+                onClick={() => switchTab("vault")}
                 className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${
                   activeTab === "vault"
                     ? "bg-slate-800 text-white"
@@ -366,7 +380,7 @@ export default function HomePage() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab("starred")}
+                onClick={() => switchTab("starred")}
                 className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
                   activeTab === "starred"
                     ? "bg-amber-500/20 text-amber-300"
@@ -377,7 +391,7 @@ export default function HomePage() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab("import")}
+                onClick={() => switchTab("import")}
                 className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
                   activeTab === "import"
                     ? "bg-sky-500/20 text-sky-300"
@@ -388,7 +402,7 @@ export default function HomePage() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab("shares")}
+                onClick={() => switchTab("shares")}
                 className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${
                   activeTab === "shares"
                     ? "bg-slate-800 text-white"
@@ -399,7 +413,7 @@ export default function HomePage() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab("bin")}
+                onClick={() => switchTab("bin")}
                 className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
                   activeTab === "bin"
                     ? "bg-rose-600/80 text-white"
@@ -411,7 +425,7 @@ export default function HomePage() {
               {user.role === "admin" && (
                 <button
                   type="button"
-                  onClick={() => setActiveTab("admin")}
+                  onClick={() => switchTab("admin")}
                   className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
                     activeTab === "admin"
                       ? "bg-amber-600 text-white"

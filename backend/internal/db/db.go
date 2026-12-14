@@ -115,6 +115,15 @@ type MigrationJob struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+// LinkedGmail represents a persisted secondary Gmail OAuth connection.
+type LinkedGmail struct {
+	ID           string    `json:"id"`
+	UserID       string    `json:"-"`
+	Email        string    `json:"email"`
+	RefreshToken string    `json:"-"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
 // Store defines the persistence operations required by HTTP handlers.
 type Store interface {
 	GetSetting(ctx context.Context, key string) (string, error)
@@ -158,6 +167,10 @@ type Store interface {
 	UpdateMigrationJobTotals(ctx context.Context, jobID, status string, totalFiles int, totalBytes int64) error
 	IncrementMigrationProgress(ctx context.Context, jobID string, copiedBytes int64) error
 	FinishMigrationJob(ctx context.Context, jobID, status string, lastCursor, errMsg *string) error
+	SaveLinkedGmail(ctx context.Context, userID, email, refreshToken string) (*LinkedGmail, error)
+	ListLinkedGmails(ctx context.Context, userID string) ([]LinkedGmail, error)
+	GetLinkedGmail(ctx context.Context, id, userID string) (*LinkedGmail, error)
+	DeleteLinkedGmail(ctx context.Context, id, userID string) error
 }
 
 // PgStore implements Store backed by PostgreSQL (Supabase).
@@ -922,4 +935,68 @@ func (s *PgStore) FinishMigrationJob(ctx context.Context, jobID, status string, 
 		status, lastCursor, errMsg, jobID,
 	)
 	return err
+}
+
+func (s *PgStore) SaveLinkedGmail(ctx context.Context, userID, email, refreshToken string) (*LinkedGmail, error) {
+	var g LinkedGmail
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO linked_gmails (user_id, email, refresh_token)
+		 VALUES ($1, $2, $3)
+		 ON CONFLICT (user_id, email) DO UPDATE SET refresh_token = EXCLUDED.refresh_token
+		 RETURNING id, user_id, email, refresh_token, created_at`,
+		userID, email, refreshToken,
+	).Scan(&g.ID, &g.UserID, &g.Email, &g.RefreshToken, &g.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &g, nil
+}
+
+func (s *PgStore) ListLinkedGmails(ctx context.Context, userID string) ([]LinkedGmail, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, user_id, email, refresh_token, created_at
+		 FROM linked_gmails WHERE user_id = $1 ORDER BY created_at DESC`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []LinkedGmail
+	for rows.Next() {
+		var g LinkedGmail
+		if err := rows.Scan(&g.ID, &g.UserID, &g.Email, &g.RefreshToken, &g.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func (s *PgStore) GetLinkedGmail(ctx context.Context, id, userID string) (*LinkedGmail, error) {
+	var g LinkedGmail
+	err := s.pool.QueryRow(ctx,
+		`SELECT id, user_id, email, refresh_token, created_at
+		 FROM linked_gmails WHERE id = $1 AND user_id = $2`,
+		id, userID,
+	).Scan(&g.ID, &g.UserID, &g.Email, &g.RefreshToken, &g.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &g, nil
+}
+
+func (s *PgStore) DeleteLinkedGmail(ctx context.Context, id, userID string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM linked_gmails WHERE id = $1 AND user_id = $2`, id, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

@@ -137,7 +137,10 @@ func main() {
 		r.Delete("/share/{id}", shareHandler.RevokeMyShare)
 
 		r.Get("/migrate/google/connect", migrateHandler.ConnectGoogle)
+		r.Get("/migrate/accounts", migrateHandler.ListAccounts)
+		r.Delete("/migrate/accounts/{id}", migrateHandler.DeleteAccount)
 		r.Get("/migrate/source-tree", migrateHandler.SourceTree)
+		r.Get("/migrate/download", migrateHandler.DownloadSourceFile)
 		r.Post("/migrate/start", migrateHandler.StartMigration)
 		r.Post("/migrate/cancel/{job_id}", migrateHandler.CancelMigration)
 		r.Post("/migrate/import-link", migrateHandler.ImportByLink)

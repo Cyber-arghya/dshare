@@ -185,10 +185,19 @@ func (h *MigrateHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) 
 	}
 
 	email := h.fetchSourceEmail(r.Context(), tok.AccessToken)
-	sessionID, err := security.GenerateRandomHex(16)
-	if err != nil {
-		http.Error(w, "failed to create session", http.StatusInternalServerError)
-		return
+	sessionID := ""
+	if tok.RefreshToken != "" {
+		if saved, saveErr := h.Store.SaveLinkedGmail(r.Context(), st.UserID, email, tok.RefreshToken); saveErr == nil {
+			sessionID = saved.ID
+		}
+	}
+	if sessionID == "" {
+		var genErr error
+		sessionID, genErr = security.GenerateRandomHex(16)
+		if genErr != nil {
+			http.Error(w, "failed to create session", http.StatusInternalServerError)
+			return
+		}
 	}
 
 	exp := tok.ExpiresIn
@@ -240,11 +249,164 @@ func (h *MigrateHandler) fetchSourceEmail(ctx context.Context, accessToken strin
 	return "secondary-gmail"
 }
 
+func (h *MigrateHandler) refreshSourceToken(ctx context.Context, refreshToken string) (string, int, error) {
+	cid, csec, err := h.resolveOAuthCreds(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+	form := url.Values{}
+	form.Set("client_id", cid)
+	form.Set("client_secret", csec)
+	form.Set("refresh_token", refreshToken)
+	form.Set("grant_type", "refresh_token")
+
+	res, err := h.client.PostForm("https://oauth2.googleapis.com/token", form)
+	if err != nil {
+		return "", 0, err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		return "", 0, fmt.Errorf("failed to refresh source token (%d)", res.StatusCode)
+	}
+	var payload struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&payload); err != nil || payload.AccessToken == "" {
+		return "", 0, fmt.Errorf("invalid refresh response")
+	}
+	if payload.ExpiresIn <= 0 {
+		payload.ExpiresIn = 3600
+	}
+	return payload.AccessToken, payload.ExpiresIn, nil
+}
+
 func (h *MigrateHandler) getSession(sessionID, userID string) (sourceDriveSession, bool) {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
 	sess, ok := h.sessions[sessionID]
-	return sess, ok && sess.UserID == userID
+	h.mu.RUnlock()
+
+	if ok && sess.UserID == userID && time.Now().Before(sess.ExpiresAt.Add(-2*time.Minute)) {
+		return sess, true
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	refreshTok := sess.RefreshToken
+	email := sess.Email
+	if refreshTok == "" {
+		saved, err := h.Store.GetLinkedGmail(ctx, sessionID, userID)
+		if err != nil {
+			return sourceDriveSession{}, false
+		}
+		refreshTok = saved.RefreshToken
+		email = saved.Email
+	}
+	if refreshTok == "" {
+		return sourceDriveSession{}, false
+	}
+
+	newAccess, exp, err := h.refreshSourceToken(ctx, refreshTok)
+	if err != nil {
+		return sourceDriveSession{}, false
+	}
+	refreshed := sourceDriveSession{
+		UserID:       userID,
+		Email:        email,
+		AccessToken:  newAccess,
+		RefreshToken: refreshTok,
+		ExpiresAt:    time.Now().Add(time.Duration(exp) * time.Second),
+	}
+	h.mu.Lock()
+	h.sessions[sessionID] = refreshed
+	h.mu.Unlock()
+	return refreshed, true
+}
+
+// ListAccounts returns all persisted secondary Gmail connections for the current user.
+func (h *MigrateHandler) ListAccounts(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	accounts, err := h.Store.ListLinkedGmails(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list connected gmails")
+		return
+	}
+	if accounts == nil {
+		accounts = []db.LinkedGmail{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
+}
+
+// DeleteAccount removes a persisted secondary Gmail connection.
+func (h *MigrateHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	id := chi.URLParam(r, "id")
+	if err := h.Store.DeleteLinkedGmail(r.Context(), id, uid); err != nil {
+		writeError(w, http.StatusNotFound, "connected gmail not found")
+		return
+	}
+	h.mu.Lock()
+	delete(h.sessions, id)
+	h.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]string{"status": "disconnected"})
+}
+
+// DownloadSourceFile streams a file directly from the connected secondary Gmail to the user's PC.
+func (h *MigrateHandler) DownloadSourceFile(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	sessionID := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	fileID := strings.TrimSpace(r.URL.Query().Get("file_id"))
+	fileName := strings.TrimSpace(r.URL.Query().Get("name"))
+	mimeType := strings.TrimSpace(r.URL.Query().Get("mime_type"))
+	if fileID == "" {
+		writeError(w, http.StatusBadRequest, "file_id is required")
+		return
+	}
+
+	sess, ok := h.getSession(sessionID, uid)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "migration session expired or not found")
+		return
+	}
+
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s?alt=media", url.PathEscape(fileID))
+	if strings.HasPrefix(mimeType, "application/vnd.google-apps.") {
+		exportMime := "application/pdf"
+		if mimeType == "application/vnd.google-apps.spreadsheet" {
+			exportMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+			if fileName != "" && !strings.HasSuffix(fileName, ".xlsx") {
+				fileName += ".xlsx"
+			}
+		} else if fileName != "" && !strings.HasSuffix(fileName, ".pdf") {
+			fileName += ".pdf"
+		}
+		endpoint = fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s/export?mimeType=%s", url.PathEscape(fileID), url.QueryEscape(exportMime))
+	}
+
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint, nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create download request")
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+sess.AccessToken)
+	if rng := r.Header.Get("Range"); rng != "" {
+		req.Header.Set("Range", rng)
+	}
+
+	streamClient := &http.Client{}
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "failed to stream file from source drive")
+		return
+	}
+	defer resp.Body.Close()
+
+	if fileName == "" {
+		fileName = "download"
+	}
+	streamDriveResponse(w, resp, fileName, "application/octet-stream")
 }
 
 func (h *MigrateHandler) listSourceChildren(ctx context.Context, accessToken, folderID string) ([]sourceDriveItem, error) {

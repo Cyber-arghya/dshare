@@ -6,11 +6,13 @@ import {
   CheckSquare,
   ChevronRight,
   CloudDownload,
+  Download,
   File as FileIcon,
   Folder,
   RefreshCw,
   Square,
   SquareStop,
+  X,
 } from "lucide-react";
 import { API_BASE, apiFetch, formatBytes, getToken } from "@/lib/api";
 
@@ -66,9 +68,22 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
     }
   }, []);
 
+  const loadAccounts = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ accounts: { id: string; email: string }[] }>(
+        "/migrate/accounts"
+      );
+      const mapped = res.accounts.map((a) => ({ session_id: a.id, email: a.email }));
+      setAccounts(mapped);
+    } catch {
+      // Ignore transient load error
+    }
+  }, []);
+
   useEffect(() => {
     void loadJobs();
-  }, [loadJobs]);
+    void loadAccounts();
+  }, [loadJobs, loadAccounts]);
 
   const loadSourceFolder = useCallback(async (sid: string, folderId: string) => {
     setLoadingTree(true);
@@ -196,6 +211,61 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
     });
   };
 
+  const toggleSelectAll = () => {
+    if (items.length > 0 && selectedIds.size === items.length) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(items.map((i) => i.id)));
+    }
+  };
+
+  const selectedTotalBytes = items
+    .filter((i) => selectedIds.has(i.id))
+    .reduce((sum, i) => sum + (Number(i.size) || 0), 0);
+
+  const downloadToPC = async (item: SourceItem) => {
+    if (!sessionId || item.mimeType === "application/vnd.google-apps.folder") return;
+    const token = getToken();
+    const url = `${API_BASE}/migrate/download?session_id=${encodeURIComponent(
+      sessionId
+    )}&file_id=${encodeURIComponent(item.id)}&name=${encodeURIComponent(
+      item.name
+    )}&mime_type=${encodeURIComponent(item.mimeType)}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      setError("Failed to download file to PC");
+      return;
+    }
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = item.name;
+    a.click();
+    URL.revokeObjectURL(objUrl);
+  };
+
+  const handleDownloadSelected = async () => {
+    const selectedFiles = items.filter(
+      (i) => selectedIds.has(i.id) && i.mimeType !== "application/vnd.google-apps.folder"
+    );
+    for (const f of selectedFiles) {
+      await downloadToPC(f);
+    }
+  };
+
+  const handleDisconnectAccount = async (acc: ConnectedAccount) => {
+    await apiFetch(`/migrate/accounts/${acc.session_id}`, { method: "DELETE" }).catch(() => {});
+    setAccounts((prev) => prev.filter((a) => a.session_id !== acc.session_id));
+    if (sessionId === acc.session_id) {
+      setSessionId(null);
+      setSourceEmail(null);
+      setItems([]);
+    }
+  };
+
   const handleImportLink = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!driveLink.trim()) return;
@@ -268,23 +338,35 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
 
         <div className="flex flex-wrap items-center gap-2">
           {accounts.map((acc) => (
-            <button
+            <div
               key={acc.session_id}
-              type="button"
-              onClick={() => {
-                setSessionId(acc.session_id);
-                setSourceEmail(acc.email);
-                setCrumbs([{ id: "root", name: "My Drive" }]);
-                void loadSourceFolder(acc.session_id, "root");
-              }}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+              className={`inline-flex items-center overflow-hidden rounded-lg border text-xs font-medium ${
                 sessionId === acc.session_id
                   ? "border-sky-500 bg-sky-500/15 text-sky-300"
-                  : "border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800"
+                  : "border-slate-700 bg-slate-950 text-slate-300"
               }`}
             >
-              {acc.email}
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSessionId(acc.session_id);
+                  setSourceEmail(acc.email);
+                  setCrumbs([{ id: "root", name: "My Drive" }]);
+                  void loadSourceFolder(acc.session_id, "root");
+                }}
+                className="px-3 py-1.5 hover:bg-slate-800/60"
+              >
+                {acc.email}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDisconnectAccount(acc)}
+                title="Disconnect Gmail"
+                className="border-l border-slate-700/70 px-1.5 py-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
           ))}
           <button
             type="button"
@@ -371,16 +453,27 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
               ))}
             </nav>
 
-            <button
-              type="button"
-              onClick={() => void handleStartMigration()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-            >
-              {selectedIds.size > 0
-                ? `Import Selected (${selectedIds.size})`
-                : `Import "${currentSource.name}"`}{" "}
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadSelected()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download PC
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleStartMigration()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+              >
+                {selectedIds.size > 0
+                  ? `Import Selected (${selectedIds.size} · ${formatBytes(selectedTotalBytes)})`
+                  : `Import "${currentSource.name}"`}{" "}
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
           {loadingTree ? (
@@ -389,6 +482,26 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
             <p className="p-8 text-center text-sm text-slate-500">Empty folder.</p>
           ) : (
             <ul className="divide-y divide-slate-800 overflow-y-auto">
+              {/* Bulk Select All Header Row */}
+              <li className="flex items-center justify-between bg-slate-950/40 px-4 py-2 text-xs text-slate-400">
+                <button
+                  type="button"
+                  onClick={toggleSelectAll}
+                  className="inline-flex items-center gap-2.5 font-medium hover:text-slate-200"
+                >
+                  {items.length > 0 && selectedIds.size === items.length ? (
+                    <CheckSquare className="h-4 w-4 text-sky-400" />
+                  ) : (
+                    <Square className="h-4 w-4" />
+                  )}
+                  Select All ({items.length})
+                </button>
+                {selectedIds.size > 0 && (
+                  <span className="text-sky-300">
+                    Selected: {selectedIds.size} · {formatBytes(selectedTotalBytes)}
+                  </span>
+                )}
+              </li>
               {items.map((item) => {
                 const isFolder = item.mimeType === "application/vnd.google-apps.folder";
                 const isSelected = selectedIds.has(item.id);
@@ -432,9 +545,21 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
                         <span className="truncate text-sm text-slate-200">{item.name}</span>
                       )}
                     </div>
-                    <span className="text-xs text-slate-500">
-                      {isFolder ? "Folder" : formatBytes(item.size || 0)}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-3">
+                      <span className="text-xs text-slate-500">
+                        {isFolder ? "Folder" : formatBytes(item.size || 0)}
+                      </span>
+                      {!isFolder && (
+                        <button
+                          type="button"
+                          onClick={() => void downloadToPC(item)}
+                          title="Download directly to PC"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                        >
+                          <Download className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
                   </li>
                 );
               })}

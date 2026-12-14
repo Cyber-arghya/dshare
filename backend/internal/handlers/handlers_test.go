@@ -260,6 +260,18 @@ func (m *mockStore) IncrementMigrationProgress(ctx context.Context, jobID string
 func (m *mockStore) FinishMigrationJob(ctx context.Context, jobID, status string, lastCursor, errMsg *string) error {
 	return nil
 }
+func (m *mockStore) SaveLinkedGmail(ctx context.Context, userID, email, refreshToken string) (*db.LinkedGmail, error) {
+	return &db.LinkedGmail{ID: "lg-1", UserID: userID, Email: email}, nil
+}
+func (m *mockStore) ListLinkedGmails(ctx context.Context, userID string) ([]db.LinkedGmail, error) {
+	return nil, nil
+}
+func (m *mockStore) GetLinkedGmail(ctx context.Context, id, userID string) (*db.LinkedGmail, error) {
+	return nil, db.ErrNotFound
+}
+func (m *mockStore) DeleteLinkedGmail(ctx context.Context, id, userID string) error {
+	return nil
+}
 
 type mockDrive struct {
 	lastOrigin string
