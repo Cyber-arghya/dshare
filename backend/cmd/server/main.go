@@ -104,6 +104,9 @@ func main() {
 	r.Post("/auth/login", authHandler.Login)
 	r.Get("/s/{token}", shareHandler.GetShareInfo)
 	r.Get("/s/{token}/download", shareHandler.DownloadShareLink)
+	r.Get("/a/{token}", shareHandler.GetAlbumInfo)
+	r.Get("/a/{token}/file/{file_id}", shareHandler.DownloadAlbumFile)
+	r.Get("/a/{token}/thumb/{file_id}", shareHandler.ThumbnailAlbumFile)
 	r.Get("/files/{id}/stream", fileHandler.StreamMedia)
 	r.Get("/files/{id}/thumbnail", fileHandler.GetThumbnail)
 	r.Get("/migrate/google/callback", migrateHandler.GoogleCallback)
@@ -135,6 +138,7 @@ func main() {
 
 		r.Get("/share", shareHandler.ListMyShares)
 		r.Post("/share", shareHandler.CreateShareLink)
+		r.Post("/share/album", shareHandler.CreateAlbumShare)
 		r.Delete("/share/{id}", shareHandler.RevokeMyShare)
 
 		r.Get("/migrate/google/connect", migrateHandler.ConnectGoogle)

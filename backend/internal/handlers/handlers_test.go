@@ -245,6 +245,13 @@ func (m *mockStore) DeleteShareLink(ctx context.Context, shareID, userID string)
 	}
 	return db.ErrNotFound
 }
+func (m *mockStore) CreateSharedAlbum(ctx context.Context, album db.SharedAlbum) (*db.SharedAlbum, error) {
+	album.ID = "alb-1"
+	return &album, nil
+}
+func (m *mockStore) GetSharedAlbumByToken(ctx context.Context, token string) (*db.SharedAlbumWithFiles, error) {
+	return nil, db.ErrNotFound
+}
 func (m *mockStore) CreateMigrationJob(ctx context.Context, userID, sourceEmail string) (*db.MigrationJob, error) {
 	return &db.MigrationJob{ID: "job-1", UserID: userID, SourceEmail: sourceEmail, Status: "pending"}, nil
 }

@@ -39,6 +39,7 @@ export interface FileItem {
   size_bytes: number;
   is_photo: boolean;
   is_starred?: boolean;
+  taken_at?: string;
   created_at: string;
 }
 

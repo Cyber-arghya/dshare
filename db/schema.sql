@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS files (
     is_photo BOOLEAN NOT NULL DEFAULT FALSE,
     is_starred BOOLEAN NOT NULL DEFAULT FALSE,
     source_gmail VARCHAR(255),
+    taken_at TIMESTAMP WITH TIME ZONE,
     trashed_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
@@ -58,6 +59,18 @@ CREATE TABLE IF NOT EXISTS shared_links (
     short_token VARCHAR(32) UNIQUE NOT NULL,
     password_hash VARCHAR(255),
     expires_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+-- 5b. SHARED ALBUMS TABLE (Bulk Photo/Video Album Sharing)
+CREATE TABLE IF NOT EXISTS shared_albums (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL,
+    short_token VARCHAR(32) UNIQUE NOT NULL,
+    password_hash VARCHAR(255),
+    expires_at TIMESTAMP WITH TIME ZONE,
+    file_ids UUID[] NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 

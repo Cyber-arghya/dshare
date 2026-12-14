@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { API_BASE, apiFetch, formatBytes, getToken } from "@/lib/api";
-import { extractZipEntryFile, listTakeoutZipEntries } from "@/lib/takeoutZip";
+import { extractTakeoutTakenAt, extractZipEntryFile, listTakeoutZipEntries } from "@/lib/takeoutZip";
 import { uploadFileDirect } from "@/lib/uploader";
 
 interface SourceItem {
@@ -326,8 +326,11 @@ export function MigrationPanel({
         setZipState((prev) =>
           prev ? { ...prev, currentFile: entry.baseName, done: completed } : null
         );
-        const extracted = await extractZipEntryFile(zipFile, entry);
-        await uploadFileDirect(extracted, targetFolderId, undefined, controller.signal);
+        const [extracted, takenAt] = await Promise.all([
+          extractZipEntryFile(zipFile, entry),
+          extractTakeoutTakenAt(zipFile, entry),
+        ]);
+        await uploadFileDirect(extracted, targetFolderId, undefined, controller.signal, takenAt);
         completed += 1;
         setZipState((prev) => (prev ? { ...prev, done: completed } : null));
       }

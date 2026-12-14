@@ -62,6 +62,7 @@ type FileRecord struct {
 	FileHash       *string   `json:"file_hash,omitempty"`
 	IsPhoto        bool       `json:"is_photo"`
 	IsStarred      bool       `json:"is_starred"`
+	TakenAt        *time.Time `json:"taken_at,omitempty"`
 	TrashedAt      *time.Time `json:"trashed_at,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 }
@@ -97,6 +98,24 @@ type ShareLinkItem struct {
 	PasswordProtected bool       `json:"password_protected"`
 	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
 	CreatedAt         time.Time  `json:"created_at"`
+}
+
+// SharedAlbum represents a shareable collection of photos/videos.
+type SharedAlbum struct {
+	ID           string     `json:"id"`
+	UserID       string     `json:"user_id"`
+	Title        string     `json:"title"`
+	ShortToken   string     `json:"short_token"`
+	PasswordHash *string    `json:"-"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	FileIDs      []string   `json:"file_ids"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+// SharedAlbumWithFiles pairs an album with its resolved non-trashed files.
+type SharedAlbumWithFiles struct {
+	Album SharedAlbum
+	Files []FileRecord
 }
 
 // MigrationJob tracks a server-to-server Google Drive migration task.
@@ -162,6 +181,8 @@ type Store interface {
 	GetShareLinkByToken(ctx context.Context, token string) (*ShareLinkWithFile, error)
 	ListUserShareLinks(ctx context.Context, userID string) ([]ShareLinkItem, error)
 	DeleteShareLink(ctx context.Context, shareID, userID string) error
+	CreateSharedAlbum(ctx context.Context, album SharedAlbum) (*SharedAlbum, error)
+	GetSharedAlbumByToken(ctx context.Context, token string) (*SharedAlbumWithFiles, error)
 	CreateMigrationJob(ctx context.Context, userID, sourceEmail string) (*MigrationJob, error)
 	GetMigrationJob(ctx context.Context, jobID, userID string) (*MigrationJob, error)
 	ListMigrationJobs(ctx context.Context, userID string) ([]MigrationJob, error)
@@ -477,11 +498,11 @@ func (s *PgStore) ListFiles(ctx context.Context, userID string, parentFolderID *
 
 func (s *PgStore) ListPhotos(ctx context.Context, userID string) ([]FileRecord, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, is_starred, trashed_at, created_at
+		`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, is_starred, taken_at, trashed_at, created_at
 		 FROM files
 		 WHERE user_id = $1 AND trashed_at IS NULL AND is_folder = FALSE
 		   AND (is_photo = TRUE OR mime_type LIKE 'image/%' OR mime_type LIKE 'video/%')
-		 ORDER BY created_at DESC`,
+		 ORDER BY COALESCE(taken_at, created_at) DESC`,
 		userID,
 	)
 	if err != nil {
@@ -492,7 +513,7 @@ func (s *PgStore) ListPhotos(ctx context.Context, userID string) ([]FileRecord, 
 	var result []FileRecord
 	for rows.Next() {
 		var f FileRecord
-		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.IsStarred, &f.TrashedAt, &f.CreatedAt); err != nil {
+		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.IsStarred, &f.TakenAt, &f.TrashedAt, &f.CreatedAt); err != nil {
 			return nil, err
 		}
 		result = append(result, f)
@@ -638,11 +659,11 @@ func (s *PgStore) InsertFileAndIncrementUsage(ctx context.Context, rec FileRecor
 
 	var inserted FileRecord
 	err = tx.QueryRow(ctx,
-		`INSERT INTO files (user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo)
-		 VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7, $8)
-		 RETURNING id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, created_at`,
-		rec.UserID, rec.ParentFolderID, rec.DriveFileID, rec.Name, rec.MimeType, rec.SizeBytes, rec.FileHash, rec.IsPhoto,
-	).Scan(&inserted.ID, &inserted.UserID, &inserted.ParentFolderID, &inserted.DriveFileID, &inserted.Name, &inserted.MimeType, &inserted.IsFolder, &inserted.SizeBytes, &inserted.FileHash, &inserted.IsPhoto, &inserted.CreatedAt)
+		`INSERT INTO files (user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, taken_at)
+		 VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7, $8, $9)
+		 RETURNING id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, taken_at, created_at`,
+		rec.UserID, rec.ParentFolderID, rec.DriveFileID, rec.Name, rec.MimeType, rec.SizeBytes, rec.FileHash, rec.IsPhoto, rec.TakenAt,
+	).Scan(&inserted.ID, &inserted.UserID, &inserted.ParentFolderID, &inserted.DriveFileID, &inserted.Name, &inserted.MimeType, &inserted.IsFolder, &inserted.SizeBytes, &inserted.FileHash, &inserted.IsPhoto, &inserted.TakenAt, &inserted.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -885,6 +906,56 @@ func (s *PgStore) DeleteShareLink(ctx context.Context, shareID, userID string) e
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *PgStore) CreateSharedAlbum(ctx context.Context, album SharedAlbum) (*SharedAlbum, error) {
+	var created SharedAlbum
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO shared_albums (user_id, title, short_token, password_hash, expires_at, file_ids)
+		 VALUES ($1, $2, $3, $4, $5, $6)
+		 RETURNING id, user_id, title, short_token, password_hash, expires_at, file_ids, created_at`,
+		album.UserID, album.Title, album.ShortToken, album.PasswordHash, album.ExpiresAt, album.FileIDs,
+	).Scan(&created.ID, &created.UserID, &created.Title, &created.ShortToken, &created.PasswordHash, &created.ExpiresAt, &created.FileIDs, &created.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &created, nil
+}
+
+func (s *PgStore) GetSharedAlbumByToken(ctx context.Context, token string) (*SharedAlbumWithFiles, error) {
+	var res SharedAlbumWithFiles
+	err := s.pool.QueryRow(ctx,
+		`SELECT id, user_id, title, short_token, password_hash, expires_at, file_ids, created_at
+		 FROM shared_albums WHERE short_token = $1`,
+		token,
+	).Scan(&res.Album.ID, &res.Album.UserID, &res.Album.Title, &res.Album.ShortToken, &res.Album.PasswordHash, &res.Album.ExpiresAt, &res.Album.FileIDs, &res.Album.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, is_starred, taken_at, trashed_at, created_at
+		 FROM files
+		 WHERE id = ANY($1) AND user_id = $2 AND trashed_at IS NULL
+		 ORDER BY COALESCE(taken_at, created_at) DESC`,
+		res.Album.FileIDs, res.Album.UserID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var f FileRecord
+		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.IsStarred, &f.TakenAt, &f.TrashedAt, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		res.Files = append(res.Files, f)
+	}
+	return &res, rows.Err()
 }
 
 func (s *PgStore) CreateMigrationJob(ctx context.Context, userID, sourceEmail string) (*MigrationJob, error) {

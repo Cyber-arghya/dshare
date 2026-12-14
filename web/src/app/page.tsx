@@ -479,6 +479,10 @@ export default function HomePage() {
             setPreviewSiblings(allMedia);
             setPreviewTarget(item);
           }}
+          onChanged={() => {
+            void loadFiles(currentFolderId);
+            void refreshProfile();
+          }}
         />
       ) : activeTab === "starred" ? (
         <StarredPanel

@@ -15,7 +15,8 @@ export async function uploadFileDirect(
   file: File,
   targetFolderId: string | null,
   onProgress?: (percent: number, stage: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  takenAt?: string
 ): Promise<void> {
   const mimeType = file.type || "application/octet-stream";
   onProgress?.(0, "Preparing...");
@@ -75,6 +76,9 @@ export async function uploadFileDirect(
     throw new Error("Missing Drive file ID after upload");
   }
 
+  const resolvedTakenAt =
+    takenAt || (file.lastModified ? new Date(file.lastModified).toISOString() : undefined);
+
   await apiFetch("/files/upload-complete", {
     method: "POST",
     body: JSON.stringify({
@@ -83,7 +87,8 @@ export async function uploadFileDirect(
       mime_type: mimeType,
       file_hash: fileHash,
       parent_folder_id: targetFolderId,
-      is_photo: mimeType.startsWith("image/"),
+      is_photo: mimeType.startsWith("image/") || mimeType.startsWith("video/"),
+      taken_at: resolvedTakenAt,
     }),
   });
 }

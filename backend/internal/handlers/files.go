@@ -50,12 +50,13 @@ type uploadInitRequest struct {
 }
 
 type uploadCompleteRequest struct {
-	DriveFileID    string  `json:"drive_file_id"`
-	Name           string  `json:"name"`
-	MimeType       string  `json:"mime_type"`
-	FileHash       string  `json:"file_hash"`
-	ParentFolderID *string `json:"parent_folder_id"`
-	IsPhoto        bool    `json:"is_photo"`
+	DriveFileID    string     `json:"drive_file_id"`
+	Name           string     `json:"name"`
+	MimeType       string     `json:"mime_type"`
+	FileHash       string     `json:"file_hash"`
+	ParentFolderID *string    `json:"parent_folder_id"`
+	IsPhoto        bool       `json:"is_photo"`
+	TakenAt        *time.Time `json:"taken_at"`
 }
 
 func (h *FileHandler) resolveParentDriveFolder(r *http.Request, user *db.User, parentFolderID *string) (string, error) {
@@ -265,6 +266,7 @@ func (h *FileHandler) UploadComplete(w http.ResponseWriter, r *http.Request) {
 		SizeBytes:      meta.Size,
 		FileHash:       hashPtr,
 		IsPhoto:        isPhoto,
+		TakenAt:        req.TakenAt,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to record file metadata")

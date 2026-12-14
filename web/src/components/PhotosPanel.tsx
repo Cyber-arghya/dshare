@@ -1,18 +1,37 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Film, Image as ImageIcon, Play, RefreshCw } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Check,
+  CheckSquare,
+  Copy,
+  Film,
+  Image as ImageIcon,
+  Play,
+  RefreshCw,
+  Share2,
+  Square,
+  Trash2,
+  X,
+} from "lucide-react";
 import { API_BASE, apiFetch, FileItem, getToken } from "@/lib/api";
 
 interface PhotosPanelProps {
   onPreview: (item: FileItem, allMedia: FileItem[]) => void;
+  onChanged?: () => void;
 }
 
 function PhotoTile({
   item,
+  selected,
+  selectionMode,
+  onToggleSelect,
   onClick,
 }: {
   item: FileItem;
+  selected: boolean;
+  selectionMode: boolean;
+  onToggleSelect: () => void;
   onClick: () => void;
 }) {
   const [src, setSrc] = useState<string | null>(null);
@@ -42,28 +61,62 @@ function PhotoTile({
   }, [item.id]);
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="group relative aspect-square w-full overflow-hidden rounded-xl border border-slate-800/80 bg-slate-950 focus:outline-none focus:ring-2 focus:ring-sky-500"
+    <div
+      className={`group relative aspect-square w-full overflow-hidden rounded-xl border bg-slate-950 transition-all ${
+        selected
+          ? "border-sky-400 ring-2 ring-sky-500/50"
+          : "border-slate-800/80"
+      }`}
     >
-      {src ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={src}
-          alt={item.name}
-          loading="lazy"
-          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
-        />
-      ) : (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-1 p-2 text-slate-500">
-          {isVideo ? <Film className="h-7 w-7 text-purple-400" /> : <ImageIcon className="h-7 w-7 text-emerald-400" />}
-          <span className="w-full truncate text-[10px]">{item.name}</span>
-        </div>
-      )}
+      {/* Selection Checkbox */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleSelect();
+        }}
+        aria-label={`Select ${item.name}`}
+        className={`absolute left-1.5 top-1.5 z-10 rounded-lg bg-black/55 p-1 backdrop-blur-sm transition-opacity ${
+          selected || selectionMode
+            ? "opacity-100 text-sky-400"
+            : "opacity-60 hover:opacity-100 text-white sm:opacity-0 sm:group-hover:opacity-100"
+        }`}
+      >
+        {selected ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4" />}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          if (selectionMode) onToggleSelect();
+          else onClick();
+        }}
+        className="h-full w-full focus:outline-none"
+      >
+        {src ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={src}
+            alt={item.name}
+            loading="lazy"
+            className={`h-full w-full object-cover transition-transform duration-200 ${
+              selected ? "scale-95 opacity-85" : "group-hover:scale-105"
+            }`}
+          />
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1 p-2 text-slate-500">
+            {isVideo ? (
+              <Film className="h-7 w-7 text-purple-400" />
+            ) : (
+              <ImageIcon className="h-7 w-7 text-emerald-400" />
+            )}
+            <span className="w-full truncate text-[10px]">{item.name}</span>
+          </div>
+        )}
+      </button>
 
       {isVideo && (
-        <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
+        <span className="pointer-events-none absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
           <Play className="h-2.5 w-2.5 fill-white" /> Video
         </span>
       )}
@@ -71,7 +124,7 @@ function PhotoTile({
       <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 to-transparent p-2 opacity-0 transition-opacity group-hover:opacity-100">
         <p className="truncate text-left text-[11px] font-medium text-white">{item.name}</p>
       </div>
-    </button>
+    </div>
   );
 }
 
@@ -92,11 +145,22 @@ function formatDateGroup(iso: string): string {
   });
 }
 
-export function PhotosPanel({ onPreview }: PhotosPanelProps) {
+export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
   const [items, setItems] = useState<FileItem[]>([]);
   const [filter, setFilter] = useState<"all" | "photos" | "videos">("all");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Album Share Dialog state
+  const albumDialogRef = useRef<HTMLDialogElement>(null);
+  const [albumOpen, setAlbumOpen] = useState(false);
+  const [albumTitle, setAlbumTitle] = useState("My Shared Album");
+  const [albumPassword, setAlbumPassword] = useState("");
+  const [albumExpiryHours, setAlbumExpiryHours] = useState("168");
+  const [albumUrl, setAlbumUrl] = useState<string | null>(null);
+  const [albumLoading, setAlbumLoading] = useState(false);
+  const [albumCopied, setAlbumCopied] = useState(false);
 
   const loadPhotos = useCallback(async () => {
     setError(null);
@@ -114,6 +178,13 @@ export function PhotosPanel({ onPreview }: PhotosPanelProps) {
     void loadPhotos();
   }, [loadPhotos]);
 
+  useEffect(() => {
+    const d = albumDialogRef.current;
+    if (!d) return;
+    if (albumOpen && !d.open) d.showModal();
+    else if (!albumOpen && d.open) d.close();
+  }, [albumOpen]);
+
   const filtered = useMemo(() => {
     return items.filter((item) => {
       const m = item.mime_type.toLowerCase();
@@ -126,13 +197,66 @@ export function PhotosPanel({ onPreview }: PhotosPanelProps) {
   const grouped = useMemo(() => {
     const map = new Map<string, FileItem[]>();
     for (const item of filtered) {
-      const label = formatDateGroup(item.created_at);
+      const dateStr = item.taken_at || item.created_at;
+      const label = formatDateGroup(dateStr);
       const list = map.get(label) || [];
       list.push(item);
       map.set(label, list);
     }
     return Array.from(map.entries());
   }, [filtered]);
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (filtered.length > 0 && selectedIds.size === filtered.length) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(filtered.map((i) => i.id)));
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    await Promise.all(ids.map((id) => apiFetch(`/files/${id}`, { method: "DELETE" })));
+    setSelectedIds(new Set());
+    await loadPhotos();
+    onChanged?.();
+  };
+
+  const handleCreateAlbumShare = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAlbumLoading(true);
+    setError(null);
+    try {
+      const hours = Number(albumExpiryHours);
+      const expiresAt =
+        hours > 0 ? new Date(Date.now() + hours * 3600 * 1000).toISOString() : null;
+
+      const res = await apiFetch<{ short_token: string }>("/share/album", {
+        method: "POST",
+        body: JSON.stringify({
+          title: albumTitle.trim() || "Shared Album",
+          file_ids: Array.from(selectedIds),
+          password: albumPassword.trim(),
+          expires_at: expiresAt,
+        }),
+      });
+      setAlbumUrl(`${window.location.origin}/a/${res.short_token}`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setAlbumLoading(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -153,6 +277,19 @@ export function PhotosPanel({ onPreview }: PhotosPanelProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleSelectAll}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+          >
+            {filtered.length > 0 && selectedIds.size === filtered.length ? (
+              <CheckSquare className="h-3.5 w-3.5 text-sky-400" />
+            ) : (
+              <Square className="h-3.5 w-3.5" />
+            )}
+            Select All
+          </button>
+
           <div className="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
             {(["all", "photos", "videos"] as const).map((mode) => (
               <button
@@ -180,6 +317,45 @@ export function PhotosPanel({ onPreview }: PhotosPanelProps) {
         </div>
       </div>
 
+      {/* Bulk Action Bar */}
+      {selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-500/30 bg-sky-500/10 px-4 py-2">
+          <span className="text-xs font-semibold text-sky-200">
+            {selectedIds.size} selected
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setAlbumTitle("Shared Album");
+                setAlbumPassword("");
+                setAlbumUrl(null);
+                setAlbumCopied(false);
+                setAlbumOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1 text-xs font-semibold text-white hover:bg-sky-500"
+            >
+              <Share2 className="h-3.5 w-3.5" /> Share as Album
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleBulkDelete()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-500"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Move to Bin
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              aria-label="Clear selection"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {error && (
         <p className="border-b border-slate-800 bg-rose-500/10 px-4 py-2 text-xs text-rose-300">
           {error}
@@ -206,6 +382,9 @@ export function PhotosPanel({ onPreview }: PhotosPanelProps) {
                   <PhotoTile
                     key={item.id}
                     item={item}
+                    selected={selectedIds.has(item.id)}
+                    selectionMode={selectedIds.size > 0}
+                    onToggleSelect={() => toggleSelect(item.id)}
                     onClick={() => onPreview(item, filtered)}
                   />
                 ))}
@@ -214,6 +393,124 @@ export function PhotosPanel({ onPreview }: PhotosPanelProps) {
           ))}
         </div>
       )}
+
+      {/* Share Album Modal */}
+      <dialog
+        ref={albumDialogRef}
+        aria-labelledby="album-dialog-title"
+        onCancel={(e) => {
+          e.preventDefault();
+          setAlbumOpen(false);
+        }}
+        className="m-auto w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 text-slate-100 shadow-2xl"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h1 id="album-dialog-title" className="text-base font-semibold">
+            Share Album ({selectedIds.size} items)
+          </h1>
+          <button
+            type="button"
+            onClick={() => setAlbumOpen(false)}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {!albumUrl ? (
+          <form onSubmit={handleCreateAlbumShare} className="mt-4 space-y-3.5">
+            <div>
+              <label className="block text-xs font-medium text-slate-300">Album Title</label>
+              <input
+                type="text"
+                required
+                value={albumTitle}
+                onChange={(e) => setAlbumTitle(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300">
+                Optional Password (min 8 chars)
+              </label>
+              <input
+                type="password"
+                value={albumPassword}
+                onChange={(e) => setAlbumPassword(e.target.value)}
+                placeholder="Leave blank for public album"
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300">Expiration</label>
+              <select
+                value={albumExpiryHours}
+                onChange={(e) => setAlbumExpiryHours(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+              >
+                <option value="24">24 Hours</option>
+                <option value="168">7 Days</option>
+                <option value="0">Never Expires</option>
+              </select>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setAlbumOpen(false)}
+                className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={albumLoading}
+                className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                {albumLoading ? "Creating..." : "Create Album Link"}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="mt-4 space-y-3">
+            <div className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 p-2.5">
+              <input
+                type="text"
+                readOnly
+                value={albumUrl}
+                className="w-full bg-transparent text-xs text-slate-200 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(albumUrl);
+                  setAlbumCopied(true);
+                  setTimeout(() => setAlbumCopied(false), 1500);
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+              >
+                {albumCopied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" /> Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" /> Copy
+                  </>
+                )}
+              </button>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setAlbumOpen(false)}
+                className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
     </section>
   );
 }

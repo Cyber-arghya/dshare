@@ -6,6 +6,7 @@ export interface ZipEntryInfo {
   compressedSize: number;
   uncompressedSize: number;
   localHeaderOffset: number;
+  metadataEntry?: ZipEntryInfo;
 }
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -83,7 +84,8 @@ export async function listTakeoutZipEntries(
   const cdView = new DataView(cdBuf);
   const decoder = new TextDecoder("utf-8");
 
-  const entries: ZipEntryInfo[] = [];
+  const mediaEntries: ZipEntryInfo[] = [];
+  const jsonByPath = new Map<string, ZipEntryInfo>();
   let pos = 0;
 
   while (pos + 46 <= cdBuf.byteLength) {
@@ -100,7 +102,6 @@ export async function listTakeoutZipEntries(
     const nameBytes = new Uint8Array(cdBuf, pos + 46, nameLen);
     const name = decoder.decode(nameBytes);
 
-    // Parse ZIP64 Extra Field (0x0001) if any 32-bit fields are 0xFFFFFFFF
     if (
       extraLen > 0 &&
       (compSize === 0xffffffff || uncompSize === 0xffffffff || localOffset === 0xffffffff)
@@ -133,15 +134,27 @@ export async function listTakeoutZipEntries(
 
     if (name.endsWith("/") || uncompSize === 0) continue;
     const lower = name.toLowerCase();
-    if (skipJson && (lower.endsWith(".json") || lower.endsWith(".html"))) continue;
+    const parts = name.split("/");
+    const baseName = parts[parts.length - 1] || name;
+
+    if (lower.endsWith(".json")) {
+      jsonByPath.set(lower, {
+        name,
+        baseName,
+        mimeType: "application/json",
+        compressionMethod: method,
+        compressedSize: compSize,
+        uncompressedSize: uncompSize,
+        localHeaderOffset: localOffset,
+      });
+      continue;
+    }
+    if (skipJson && lower.endsWith(".html")) continue;
 
     const mediaMime = guessMediaMime(name);
     if (mediaOnly && !mediaMime) continue;
 
-    const parts = name.split("/");
-    const baseName = parts[parts.length - 1] || name;
-
-    entries.push({
+    mediaEntries.push({
       name,
       baseName,
       mimeType: mediaMime || "application/octet-stream",
@@ -152,7 +165,38 @@ export async function listTakeoutZipEntries(
     });
   }
 
-  return entries;
+  for (const m of mediaEntries) {
+    const lower = m.name.toLowerCase();
+    m.metadataEntry =
+      jsonByPath.get(`${lower}.json`) ||
+      jsonByPath.get(`${lower}.supplemental-metadata.json`);
+  }
+
+  return mediaEntries;
+}
+
+/**
+ * Reads a Takeout sidecar .json entry and extracts photoTakenTime as ISO string.
+ */
+export async function extractTakeoutTakenAt(
+  zipFile: File,
+  entry: ZipEntryInfo
+): Promise<string | undefined> {
+  if (!entry.metadataEntry) return undefined;
+  try {
+    const jsonFile = await extractZipEntryFile(zipFile, entry.metadataEntry);
+    const parsed = JSON.parse(await jsonFile.text()) as {
+      photoTakenTime?: { timestamp?: string };
+      creationTime?: { timestamp?: string };
+    };
+    const ts = Number(parsed.photoTakenTime?.timestamp || parsed.creationTime?.timestamp);
+    if (Number.isFinite(ts) && ts > 0) {
+      return new Date(ts * 1000).toISOString();
+    }
+  } catch {
+    // Ignore malformed JSON sidecar
+  }
+  return undefined;
 }
 
 /**
