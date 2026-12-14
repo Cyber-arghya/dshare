@@ -1,0 +1,153 @@
+# Dshare — 5TB Private Cloud, Photo Vault & Multi-Gmail Migration Engine
+
+> **Purpose of this file:** Complete architectural context, implemented workflows, key engineering decisions, codebase map, and user manual so you can switch chats or onboard anytime with zero lost context.
+
+---
+
+## 1. Project Goal
+Build a fast, secure, self-hosted **5TB Private Cloud** backed by a single master Google Drive account, allowing invited users (family/friends/team) to:
+- Store, organize, preview, star, trash/restore, and share files with **strict per-user quota and isolation** (no user can ever see another user's files).
+- Use a dedicated **Google Photos-style `Photos` timeline** (date-grouped by `taken_at`) and a dedicated **`Albums`** manager with shareable links.
+- Migrate data from secondary Gmail accounts, Google Drive links, or **Google Photos Takeout `.zip`** archives.
+- Later connect a **Flutter Mobile App** for automatic background photo/video backup.
+
+---
+
+## 2. Tech Stack & Live Infrastructure
+| Layer | Technology | Details |
+| :--- | :--- | :--- |
+| **Backend API** | **Go (Golang)** + `chi/v5` + `pgx/v5` | `backend/bin/dshare-server.exe`, listens on `:8080` |
+| **Database** | **PostgreSQL** (local WSL2 `Ubuntu-24.04`) | DB `dshare` on `127.0.0.1:5432`, schema in [`db/schema.sql`](file:///c:/Users/worka/Desktop/Dshare/db/schema.sql) |
+| **Frontend Web** | **Next.js 15** (App Router, TypeScript, Tailwind CSS) | `web/`, listens on `:3000` |
+| **Storage Engine** | **Google Drive API v3** | Single 5TB Master Drive (`PrivateCloud_Users` root folder) |
+| **Public Tunnel** | **Cloudflare Tunnel** (`cloudflared`, tunnel `dshare`) | `cloud.arghya.bond` -> `:3000`, `dshare-api.arghya.bond` -> `:8080` |
+| **Repo** | GitHub (`Cyber-arghya/dshare`, branch `main`) | Clean working tree maintained after every task |
+
+---
+
+## 3. Core Architecture & How Each Workflow Works
+
+### A. Authentication, Setup & Multi-User Isolation
+- **First-Run Setup (`SetupWizard`):** `GET /setup/status` checks if an admin exists and if Google Drive OAuth credentials are configured. Admin configures Google OAuth + `PrivateCloud_Users` root folder once.
+- **Invite-Only Registration:** Admins generate one-time invite tokens (`POST /admin/invites`) with custom storage quotas. Used invite tokens are deleted/marked consumed cleanly.
+- **JWT + Per-User Isolation:** All `/files`, `/share`, `/migrate` routes validate JWT via `RequireAuth` and scope every SQL query by `user_id`. Passwords use Argon2id/bcrypt (`internal/security`).
+- **Admin Console (`AdminConsole.tsx`):** View system storage stats, manage users (update quota, role, disable/delete), and manage/revoke invites.
+
+### B. Direct Browser-to-Drive Resumable Upload (`uploader.ts` + `TransferContext.tsx`)
+1. Browser computes a 1MB sample SHA-256 hash (`computeSampleHash`) and calls `POST /files/upload-init` with metadata & `parent_folder_id`.
+2. Go backend checks user quota, asks Google Drive for a resumable session `upload_url` (with `Origin` header), and returns `upload_url` to the browser.
+3. Browser uploads **4MB chunks directly to Google Drive** (`PUT upload_url` with `Content-Range`) — **zero file bytes pass through the Go server's RAM/disk**.
+4. On completion, browser calls `POST /files/upload-complete` to record metadata, `is_photo`, `taken_at`, and atomically increment `storage_used_bytes`.
+5. **Global Background Transfers & Byte-Level Resume:**
+   - `TransferProvider` (`TransferContext.tsx`) + floating bottom-right `TransferDrawer` keep uploads, Takeout ZIP imports, and server migrations running across all tab switches (`My Vault`, `Photos`, `Albums`, `Import`, etc.).
+   - Supports **Pause / Resume / Stop / Delete**, plus automatic **`paused_network`** detection and auto-resume via `Content-Range: bytes */<total>` when `window` fires `"online"`.
+
+### C. File Manager (`FileManager.tsx`, `StarredPanel.tsx`, `BinPanel.tsx`, `PreviewDialog.tsx`)
+- Mac-style folder breadcrumb navigation with browser Back/Forward (`popstate`) support.
+- Drag-and-drop upload onto canvas or directly into any folder card, plus `Ctrl+C` / `Ctrl+V` clipboard file upload and Cut/Copy/Paste (auto-suffix `-copy`, `-copy-1`).
+- Right-click context menu & 3-dot menu (Rename, Download, Share, Star/Unstar, Copy/Cut, Move to Bin).
+- **Recycle Bin (`BinPanel.tsx`):** Soft delete (`trashed_at`), Restore, or Empty Trash / Permanent Delete (deletes from Drive + decrements quota).
+- **Large Media Preview (`PreviewDialog.tsx`):** Authenticated image thumbnails, full-res preview, and range-streamed video player (`POST /files/{id}/media-token`).
+
+### D. Photos Timeline & Dedicated Albums (`PhotosPanel.tsx`, `AlbumsPanel.tsx`)
+- **`Photos` Tab:** Loads `GET /files/photos` (`is_photo = true`, includes images & videos), grouped into a Google Photos-style date timeline (`TODAY`, `YESTERDAY`, `Month Year` using `COALESCE(taken_at, created_at)`). Supports `All | Photos | Videos` filters, bulk select, bulk Move to Bin, and **Share as Album**.
+- **`Albums` Tab (`AlbumsPanel.tsx`):**
+  - Dedicated album grid with cover thumbnails, item count, total size, and lock badge.
+  - **Create Album** modal, **Rename**, **Copy Share Link** (`/a/<token>`), **Open**, and **Delete Album** (safe: only deletes the album collection, never deletes photos from Vault/Drive).
+  - **Inside Album View:** **`+ Add Photos / Videos`** picker modal, multi-select checkboxes + **`Select All`**, and navbar **`Remove from Album (N)`** button (no dangerous hover `X` buttons).
+
+### E. Public Sharing & Viewer Experience (`/s/[token]`, `/a/[token]`, `MySharesPanel.tsx`)
+- **`My Shares` Tab (`MySharesPanel.tsx`):** Unified management for both **Shared Album Links** (`GET /share/albums`, `DELETE /share/album/{id}`) and **File Share Links** (`GET /share`, `DELETE /share/{id}`).
+- **Single-File Share (`/s/[token]`):** Optional password & expiration, preview/stream/download.
+- **Public Album Viewer (`/a/[token]`):**
+  - **Multi-select + Select All** checkboxes.
+  - **`Download` (Desktop & Mobile):** Sequential download into browser `Downloads` folder with **no 10-file limit/warning**, live progress bar, **Pause**, **Resume** (from exact index), and **Stop**.
+  - **`Save to Folder` (Desktop):** Always visible; uses `window.showDirectoryPicker()` (`Chrome/Edge`) to pick 1 folder and write all files silently with zero repeated popups (shows a helpful hint if `Brave/Firefox` disables File System Access API).
+  - **`Download .ZIP`:** Streaming ZIP (`GET /a/{token}/zip?ids=...`) using Go `archive/zip` (`zip.Store`, zero extra CPU/disk).
+  - **`Import to My Vault` (Logged-in Dshare users):** `POST /a/{token}/import` server-to-server copies the album/selected files into the user's own Vault + `Photos` library.
+  - **`Save to Gmail Drive` (Logged-in Dshare users with linked Gmail):** `POST /a/{token}/import-gmail` server-to-server copies the album directly into the selected connected Gmail's Google Drive.
+
+### F. Multi-Gmail Migration & Google Takeout Importer (`MigrationPanel.tsx`, `migrate.go`, `takeoutZip.ts`)
+1. **Google Photos Takeout `.zip` Import (`takeoutZip.ts` + `TransferContext.tsx`):**
+   - Browser reads **only the ZIP Central Directory** (supports ZIP64 >4GB files) and streams media one-by-one without loading the whole archive into RAM.
+   - Reads matching `.json` / `.supplemental-metadata.json` sidecar inside the ZIP for `photoTakenTime.timestamp` (`taken_at`) and **skips uploading `.json` clutter**.
+   - Checks `GET /files/check-hash/{sha256}` before uploading so resumed or re-imported ZIPs skip already-uploaded photos in milliseconds.
+2. **Safe Drive Link Import (No OAuth Warning):** Paste a shared Google Drive folder/file link (`POST /migrate/import-link`) for server-to-server copy into Vault.
+3. **Connected Secondary Gmail (`linked_gmails`):**
+   - Connect multiple Gmails via OAuth (`GET /migrate/google/connect`), persisted in PostgreSQL (`linked_gmails` refresh tokens, isolated per Dshare `user_id`).
+   - Browse source Drive tree, multi-select with total size, download directly to PC, import to **My Dshare Vault (5TB)**, or **Direct Gmail -> Gmail Transfer**.
+   - **Takeout `.json` Date Extraction on Drive/Link Imports:** When `Use .json for photo dates (don't upload .json)` is enabled, `migrate.go` indexes `.json` sidecars per folder, reads `photoTakenTime` (~1KB) into `TakenAt`, and skips copying `.json` files into Vault.
+   - **Pause / Resume / Stop / Delete History:** `POST /migrate/pause/{id}`, `POST /migrate/resume/{id}`, `POST /migrate/cancel/{id}`, `DELETE /migrate/jobs/{id}` with live SSE streaming (`GET /migrate/status/{id}`).
+
+---
+
+## 4. Key Engineering Decisions & Invariants (Do Not Break)
+1. **Zero Server Bandwidth for User Uploads:** Always keep direct browser-to-Drive 4MB chunked resumable uploads (`uploadFileDirect`).
+2. **Never Clutter Vault with `.json` Sidecars — Always Extract `photoTakenTime`:** Both Takeout ZIP and Drive/Link imports extract `photoTakenTime` into `files.taken_at` and omit `.json` files from storage.
+3. **Never Run `npm run build` While `next dev` Is Left Running Without Restarting `next dev`:** `next build` overwrites `web/.next` and causes `Internal Server Error` in `next dev` until `next dev` is restarted.
+4. **Browser Constraints (Realities):**
+   - Brave disables `window.showDirectoryPicker` by default (`brave://flags/#file-system-access-api`), whereas Chrome/Edge enable it.
+   - If a browser's *"Ask where to save each file"* is ON, `<a download>` prompts per file; `Save to Folder` or `.ZIP` avoids this.
+   - Local Takeout `.zip` / file uploads require the browser tab to remain open (tab switching inside Dshare works seamlessly via `TransferContext`).
+5. **Database & Clean Working Tree:** Every schema change must be reflected in [`db/schema.sql`](file:///c:/Users/worka/Desktop/Dshare/db/schema.sql) and applied to PostgreSQL. Keep git working tree clean after tasks.
+
+---
+
+## 5. Complete Codebase Map
+- **Database:** [`db/schema.sql`](file:///c:/Users/worka/Desktop/Dshare/db/schema.sql) (`users`, `invites`, `settings`, `files`, `shared_links`, `shared_albums`, `linked_gmails`, `migration_jobs`)
+- **Backend (`backend/`):**
+  - [`cmd/server/main.go`](file:///c:/Users/worka/Desktop/Dshare/backend/cmd/server/main.go) — Chi router, CORS, all public & `RequireAuth` / `RequireAdmin` routes
+  - [`internal/config/config.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/config/config.go) — Env configuration
+  - [`internal/db/db.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/db/db.go) — `Store` interface & `PgStore` PostgreSQL implementation
+  - [`internal/gdrive/gdrive.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/gdrive/gdrive.go) — Google Drive API v3 client (resumable init, copy, stream, range, thumbnail, folder CRUD)
+  - [`internal/handlers/auth.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/auth.go), [`setup.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/setup.go), [`admin.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/admin.go), [`middleware.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/middleware.go)
+  - [`internal/handlers/files.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/files.go) — List, Photos, Starred, Trash, Upload Init/Complete, CheckHash, Move/Copy/Rename, Stream/Thumb
+  - [`internal/handlers/share.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/share.go) — File shares, Album CRUD, Streaming ZIP (`/a/{token}/zip`), Vault Import (`/a/{token}/import`)
+  - [`internal/handlers/migrate.go`](file:///c:/Users/worka/Desktop/Dshare/backend/internal/handlers/migrate.go) — Multi-Gmail OAuth, Drive Link import, Direct Gmail-to-Gmail, Pause/Resume/Cancel/Delete jobs, Sidecar JSON timestamp extraction, `/a/{token}/import-gmail`
+- **Frontend (`web/src/`):**
+  - [`app/page.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/app/page.tsx) — Auth shell, quota header, tab router (`vault`, `photos`, `albums`, `starred`, `import`, `shares`, `bin`, `admin`), `TransferProvider` + `TransferDrawer`
+  - [`app/s/[token]/page.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/app/s/[token]/page.tsx) & [`app/a/[token]/page.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/app/a/[token]/page.tsx) — Public file & album viewers
+  - [`components/TransferContext.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/TransferContext.tsx) & [`components/TransferDrawer.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/TransferDrawer.tsx) — Global background upload/ZIP/migration queue + floating progress drawer
+  - [`components/FileManager.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/FileManager.tsx), [`PhotosPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/PhotosPanel.tsx), [`AlbumsPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/AlbumsPanel.tsx), [`MySharesPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/MySharesPanel.tsx), [`MigrationPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/MigrationPanel.tsx), [`BinPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/BinPanel.tsx), [`StarredPanel.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/StarredPanel.tsx), [`AdminConsole.tsx`](file:///c:/Users/worka/Desktop/Dshare/web/src/components/AdminConsole.tsx)
+  - [`lib/api.ts`](file:///c:/Users/worka/Desktop/Dshare/web/src/lib/api.ts), [`lib/uploader.ts`](file:///c:/Users/worka/Desktop/Dshare/web/src/lib/uploader.ts), [`lib/takeoutZip.ts`](file:///c:/Users/worka/Desktop/Dshare/web/src/lib/takeoutZip.ts)
+
+---
+
+## 6. User Manual
+
+### For Admins
+1. Open `cloud.arghya.bond` (or `http://localhost:3000`). On first run, complete the **Setup Wizard** with Google OAuth Client ID/Secret and Master Drive folder ID.
+2. Go to the **Admin** tab to generate **one-time Invite Codes** with custom storage quotas (e.g., 100GB, 1TB) and manage existing users.
+
+### For Vault Users
+1. **Upload & Organize (`My Vault`):** Drag & drop files onto any folder or canvas, or paste images/files (`Ctrl+V`). Right-click or use `⋮` to Rename, Star, Share, Copy/Cut/Paste, or Move to Bin. Switch tabs freely — uploads continue in the bottom-right **Transfers** drawer with Pause/Resume/Stop.
+2. **Photos (`Photos`):** Browse all photos & videos in a date-wise timeline. Select multiple items to **Move to Bin** or **Share as Album**.
+3. **Albums (`Albums`):** Click **Create Album** or open an existing album. Use **`+ Add Photos / Videos`** to add items, checkboxes + **`Remove from Album`** to curate safely, rename via the pencil icon, or copy the share link.
+4. **Import (`Import`):**
+   - **Google Photos Takeout ZIP:** Download `takeout-*.zip` from `takeout.google.com`, click **Select ZIP**. Photos/videos upload directly into `Photos` with original dates preserved (switch tabs anytime; Pause/Resume/auto-resume supported).
+   - **Drive Link:** Paste any shared Drive folder/file link for zero-warning server-to-server import.
+   - **Secondary Gmail:** Click `+ Add Gmail` to connect another Google account, browse its Drive, and import to **My Dshare Vault** or **Direct Gmail -> Gmail**.
+5. **Manage Links (`My Shares`):** View, copy, open, or revoke both **Shared Album Links** and **File Share Links**.
+
+### For Public Album Viewers (`/a/<token>`)
+- Unlock with password if protected, then click any photo/video to preview full-screen.
+- Use checkboxes / **Select All** to choose specific items or download the whole album:
+  - **`Download`:** Downloads files sequentially to your `Downloads` folder with Pause / Resume / Stop progress bar.
+  - **`Save to Folder` (Desktop Chrome/Edge):** Pick one folder once; all files save silently inside it.
+  - **`Download .ZIP`:** Fast single `.zip` download.
+  - **`Import to My Vault` / `Save to Gmail Drive` (Logged-in Dshare users):** Server-side copy straight into your Vault or connected Google Drive.
+
+---
+
+## 7. Local Runtime & Deployment Checklist
+Four services keep the local dev/tunnel environment running:
+1. **PostgreSQL (WSL2 Ubuntu-24.04):** `service postgresql start` (`:5432`)
+2. **Go Backend:** `cd backend; .\bin\dshare-server.exe` (`:8080`, health: `GET /health`)
+3. **Next.js Frontend:** `cd web; npm run dev` (`:3000`)
+4. **Cloudflare Tunnel:** `cloudflared tunnel --config "C:\Users\worka\.cloudflared\dshare-config.yml" run dshare`
+
+---
+
+## 8. Future Roadmap
+- **Always-On Deployment:** Move Go backend + PostgreSQL + Next.js (via Docker multi-stage Compose) onto the headless Ubuntu laptop or VPS.
+- **Flutter Mobile App:** Native Android/iOS client connecting to the same Go API (`dshare-api.arghya.bond`) for automatic background camera-roll sync, offline queue, and native gallery saving.
