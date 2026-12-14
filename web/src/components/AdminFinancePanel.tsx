@@ -29,6 +29,7 @@ interface FinanceLedgerItem {
   sender_phone?: string | null;
   payment_time?: string | null;
   proof_drive_file_id?: string | null;
+  approved_by?: string | null;
   status: string;
   created_at: string;
   sms_amount_bdt?: number | null;
@@ -40,6 +41,8 @@ interface LeaderboardEntry {
   user_id: string;
   email: string;
   lifetime_paid_bdt: number;
+  purchased_bdt: number;
+  purchase_count: number;
   wallet_balance_bdt: number;
   billing_status: string;
   next_payment_at?: string | null;
@@ -47,6 +50,8 @@ interface LeaderboardEntry {
 
 interface FinanceSummary {
   total_lifetime_revenue_bdt: number;
+  total_purchased_bdt: number;
+  total_purchase_count: number;
   total_wallet_balance_bdt: number;
   pending_count: number;
   approved_count: number;
@@ -152,13 +157,24 @@ export function AdminFinancePanel({ onChanged }: { onChanged?: () => void }) {
 
       {/* KPI Row */}
       {summary && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
             <div className="flex items-center gap-1.5 text-xs text-slate-400">
               <CreditCard className="h-4 w-4 text-emerald-400" /> Lifetime Revenue
             </div>
             <p className="mt-2 text-2xl font-bold text-emerald-300">
               ৳{summary.total_lifetime_revenue_bdt}
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+            <div className="flex items-center gap-1.5 text-xs text-slate-400">
+              <Trophy className="h-4 w-4 text-indigo-400" /> Total Purchased
+            </div>
+            <p className="mt-2 text-2xl font-bold text-indigo-300">
+              ৳{summary.total_purchased_bdt}
+            </p>
+            <p className="text-[11px] text-slate-400">
+              {summary.total_purchase_count} plans bought
             </p>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
@@ -262,6 +278,11 @@ export function AdminFinancePanel({ onChanged }: { onChanged?: () => void }) {
                     >
                       {p.status === "verified" ? "Approved" : p.status}
                     </span>
+                    {p.approved_by && (
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        by {p.approved_by}
+                      </span>
+                    )}
                   </div>
                   <p className="mt-1 text-[11px] text-slate-400">
                     {p.sender_phone ? `Sender: ${p.sender_phone} · ` : ""}
@@ -345,9 +366,12 @@ export function AdminFinancePanel({ onChanged }: { onChanged?: () => void }) {
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="rounded bg-emerald-500/15 px-2 py-1 font-semibold text-emerald-300">
-                      Lifetime: ৳{u.lifetime_paid_bdt}
+                      Paid: ৳{u.lifetime_paid_bdt}
+                    </span>
+                    <span className="rounded bg-indigo-500/15 px-2 py-1 font-semibold text-indigo-300">
+                      Purchased: ৳{u.purchased_bdt} ({u.purchase_count}×)
                     </span>
                     <span className="rounded bg-sky-500/15 px-2 py-1 font-semibold text-sky-300">
                       Wallet: ৳{u.wallet_balance_bdt}

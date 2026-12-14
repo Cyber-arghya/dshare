@@ -139,7 +139,7 @@ func (m *mockStore) ListPendingPayments(ctx context.Context) ([]db.PendingPaymen
 func (m *mockStore) GetPaymentByID(ctx context.Context, paymentID string) (*db.PaymentRecord, error) {
 	return nil, db.ErrNotFound
 }
-func (m *mockStore) ApprovePayment(ctx context.Context, paymentID string) (string, error) {
+func (m *mockStore) ApprovePayment(ctx context.Context, paymentID, adminEmail string) (string, error) {
 	return "", nil
 }
 func (m *mockStore) RejectPayment(ctx context.Context, paymentID string) error {

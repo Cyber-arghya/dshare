@@ -599,7 +599,12 @@ func (h *BillingHandler) ListPendingPaymentsAdmin(w http.ResponseWriter, r *http
 // ApprovePaymentAdmin manually approves a pending payment and activates/extends the user's account.
 func (h *BillingHandler) ApprovePaymentAdmin(w http.ResponseWriter, r *http.Request) {
 	pid := chi.URLParam(r, "id")
-	userID, err := h.Store.ApprovePayment(r.Context(), pid)
+	adminUID, _ := UserIDFromContext(r.Context())
+	adminEmail := "Admin"
+	if adm, err := h.Store.GetUserByID(r.Context(), adminUID); err == nil && adm != nil {
+		adminEmail = adm.Email
+	}
+	userID, err := h.Store.ApprovePayment(r.Context(), pid, adminEmail)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "pending payment not found")

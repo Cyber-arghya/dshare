@@ -147,6 +147,7 @@ CREATE TABLE IF NOT EXISTS payments (
     sender_phone VARCHAR(32),
     payment_time VARCHAR(64),
     proof_drive_file_id VARCHAR(255),
+    approved_by VARCHAR(255),
     status VARCHAR(32) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'verified', 'rejected')),
     verified_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL

@@ -71,6 +71,7 @@ type PaymentRecord struct {
 	SenderPhone      *string    `json:"sender_phone,omitempty"`
 	PaymentTime      *string    `json:"payment_time,omitempty"`
 	ProofDriveFileID *string    `json:"proof_drive_file_id,omitempty"`
+	ApprovedBy       *string    `json:"approved_by,omitempty"`
 	Status           string     `json:"status"`
 	VerifiedAt       *time.Time `json:"verified_at,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`
@@ -103,6 +104,8 @@ type LeaderboardEntry struct {
 	UserID           string     `json:"user_id"`
 	Email            string     `json:"email"`
 	LifetimePaidBDT  int        `json:"lifetime_paid_bdt"`
+	PurchasedBDT     int        `json:"purchased_bdt"`
+	PurchaseCount    int        `json:"purchase_count"`
 	WalletBalanceBDT int        `json:"wallet_balance_bdt"`
 	BillingStatus    string     `json:"billing_status"`
 	NextPaymentAt    *time.Time `json:"next_payment_at,omitempty"`
@@ -111,6 +114,8 @@ type LeaderboardEntry struct {
 // FinanceSummary provides Admin full revenue, wallet, status counts, leaderboard, and ledger.
 type FinanceSummary struct {
 	TotalLifetimeRevenueBDT int                    `json:"total_lifetime_revenue_bdt"`
+	TotalPurchasedBDT       int                    `json:"total_purchased_bdt"`
+	TotalPurchaseCount      int                    `json:"total_purchase_count"`
 	TotalWalletBalanceBDT   int                    `json:"total_wallet_balance_bdt"`
 	PendingCount            int                    `json:"pending_count"`
 	ApprovedCount           int                    `json:"approved_count"`
@@ -298,7 +303,7 @@ type Store interface {
 	ListUserPayments(ctx context.Context, userID string) ([]PaymentRecord, error)
 	ListPendingPayments(ctx context.Context) ([]PendingPaymentRecord, error)
 	GetPaymentByID(ctx context.Context, paymentID string) (*PaymentRecord, error)
-	ApprovePayment(ctx context.Context, paymentID string) (string, error)
+	ApprovePayment(ctx context.Context, paymentID, adminEmail string) (string, error)
 	RejectPayment(ctx context.Context, paymentID string) error
 	PayWithWallet(ctx context.Context, userID string, days, amountBDT int) (*PaymentRecord, error)
 	SubscribeWithWallet(ctx context.Context, userID string, days, baseAmountBDT int, couponCode string) (*PaymentRecord, error)
@@ -1627,10 +1632,13 @@ func (s *PgStore) SubmitBkashPayment(ctx context.Context, userID string, days, p
 	}
 
 	var verifiedAt *time.Time
+	var approvedBy *string
 	var excess int
 	if matched {
 		now := time.Now().UTC()
 		verifiedAt = &now
+		auto := "Auto (Termux SMS)"
+		approvedBy = &auto
 		if smsAmount > planAmountBDT {
 			excess = smsAmount - planAmountBDT
 		}
@@ -1652,11 +1660,11 @@ func (s *PgStore) SubmitBkashPayment(ctx context.Context, userID string, days, p
 		pf = &proofDriveFileID
 	}
 	err = tx.QueryRow(ctx,
-		`INSERT INTO payments (user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at)
-		 VALUES ($1, $2, $3, $4, $5, 'bkash', $6, $7, $8, $9, $10, $11, $12)
-		 RETURNING id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at, created_at`,
-		userID, days, planAmountBDT, sentAmountBDT, excess, payType, trxID, sp, pt, pf, status, verifiedAt,
-	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
+		`INSERT INTO payments (user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, trx_id, sender_phone, payment_time, proof_drive_file_id, approved_by, status, verified_at)
+		 VALUES ($1, $2, $3, $4, $5, 'bkash', $6, $7, $8, $9, $10, $11, $12, $13)
+		 RETURNING id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, approved_by, status, verified_at, created_at`,
+		userID, days, planAmountBDT, sentAmountBDT, excess, payType, trxID, sp, pt, pf, approvedBy, status, verifiedAt,
+	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.ApprovedBy, &p.Status, &p.VerifiedAt, &p.CreatedAt)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1723,7 +1731,7 @@ func (s *PgStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT in
 	sentMatches := sentAmount == 0 || amountBDT == sentAmount
 	if pErr == nil && sentMatches && amountBDT >= reqAmount && senderMatches {
 		excess := amountBDT - reqAmount
-		_, _ = tx.Exec(ctx, `UPDATE payments SET status = 'verified', wallet_credited_bdt = $2, verified_at = TIMEZONE('utc', NOW()) WHERE id = $1`, payID, excess)
+		_, _ = tx.Exec(ctx, `UPDATE payments SET status = 'verified', approved_by = 'Auto (Termux SMS)', wallet_credited_bdt = $2, verified_at = TIMEZONE('utc', NOW()) WHERE id = $1`, payID, excess)
 		_, _ = tx.Exec(ctx, `UPDATE bkash_sms_inbox SET is_matched = TRUE WHERE trx_id = $1`, trxID)
 		if days > 0 {
 			_, _ = tx.Exec(ctx,
@@ -1753,7 +1761,7 @@ func (s *PgStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT in
 
 func (s *PgStore) ListUserPayments(ctx context.Context, userID string) ([]PaymentRecord, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at, created_at
+		`SELECT id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, approved_by, status, verified_at, created_at
 		 FROM payments WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50`,
 		userID,
 	)
@@ -1765,7 +1773,7 @@ func (s *PgStore) ListUserPayments(ctx context.Context, userID string) ([]Paymen
 	var list []PaymentRecord
 	for rows.Next() {
 		var p PaymentRecord
-		if err := rows.Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.ApprovedBy, &p.Status, &p.VerifiedAt, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		list = append(list, p)
@@ -1775,7 +1783,7 @@ func (s *PgStore) ListUserPayments(ctx context.Context, userID string) ([]Paymen
 
 func (s *PgStore) ListPendingPayments(ctx context.Context) ([]PendingPaymentRecord, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT p.id, p.user_id, p.days_added, p.amount_bdt, p.sent_amount_bdt, p.wallet_credited_bdt, p.method, p.payment_type, p.coupon_code, p.discount_bdt, p.trx_id, p.sender_phone, p.payment_time, p.proof_drive_file_id, p.status, p.verified_at, p.created_at,
+		`SELECT p.id, p.user_id, p.days_added, p.amount_bdt, p.sent_amount_bdt, p.wallet_credited_bdt, p.method, p.payment_type, p.coupon_code, p.discount_bdt, p.trx_id, p.sender_phone, p.payment_time, p.proof_drive_file_id, p.approved_by, p.status, p.verified_at, p.created_at,
 		        u.email, sms.amount_bdt, sms.sender_phone, sms.sms_time
 		 FROM payments p
 		 JOIN users u ON u.id = p.user_id
@@ -1793,7 +1801,7 @@ func (s *PgStore) ListPendingPayments(ctx context.Context) ([]PendingPaymentReco
 		var item PendingPaymentRecord
 		if err := rows.Scan(
 			&item.ID, &item.UserID, &item.DaysAdded, &item.AmountBDT, &item.SentAmountBDT, &item.WalletCreditedBDT, &item.Method, &item.PaymentType, &item.CouponCode, &item.DiscountBDT, &item.TrxID,
-			&item.SenderPhone, &item.PaymentTime, &item.ProofDriveFileID, &item.Status, &item.VerifiedAt, &item.CreatedAt,
+			&item.SenderPhone, &item.PaymentTime, &item.ProofDriveFileID, &item.ApprovedBy, &item.Status, &item.VerifiedAt, &item.CreatedAt,
 			&item.UserEmail, &item.SMSAmountBDT, &item.SMSSender, &item.SMSTime,
 		); err != nil {
 			return nil, err
@@ -1806,10 +1814,10 @@ func (s *PgStore) ListPendingPayments(ctx context.Context) ([]PendingPaymentReco
 func (s *PgStore) GetPaymentByID(ctx context.Context, paymentID string) (*PaymentRecord, error) {
 	var p PaymentRecord
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at, created_at
+		`SELECT id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, approved_by, status, verified_at, created_at
 		 FROM payments WHERE id = $1`,
 		paymentID,
-	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
+	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.ApprovedBy, &p.Status, &p.VerifiedAt, &p.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1819,7 +1827,7 @@ func (s *PgStore) GetPaymentByID(ctx context.Context, paymentID string) (*Paymen
 	return &p, nil
 }
 
-func (s *PgStore) ApprovePayment(ctx context.Context, paymentID string) (string, error) {
+func (s *PgStore) ApprovePayment(ctx context.Context, paymentID, adminEmail string) (string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", err
@@ -1831,10 +1839,10 @@ func (s *PgStore) ApprovePayment(ctx context.Context, paymentID string) (string,
 	var trx *string
 	err = tx.QueryRow(ctx,
 		`UPDATE payments
-		 SET status = 'verified', verified_at = TIMEZONE('utc', NOW())
+		 SET status = 'verified', approved_by = $2, verified_at = TIMEZONE('utc', NOW())
 		 WHERE id = $1 AND status = 'pending'
 		 RETURNING user_id, days_added, amount_bdt, sent_amount_bdt, trx_id`,
-		paymentID,
+		paymentID, adminEmail,
 	).Scan(&userID, &days, &reqAmount, &sentAmount, &trx)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
@@ -2035,11 +2043,11 @@ func (s *PgStore) SubscribeWithWallet(ctx context.Context, userID string, days, 
 	var p PaymentRecord
 	now := time.Now().UTC()
 	err = tx.QueryRow(ctx,
-		`INSERT INTO payments (user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, status, verified_at)
-		 VALUES ($1, $2, $3, $3, 0, 'wallet', 'subscription', $4, $5, 'SUB-' || UPPER(SUBSTRING(gen_random_uuid()::text, 1, 8)), 'verified', $6)
-		 RETURNING id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at, created_at`,
+		`INSERT INTO payments (user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, approved_by, status, verified_at)
+		 VALUES ($1, $2, $3, $3, 0, 'wallet', 'subscription', $4, $5, 'SUB-' || UPPER(SUBSTRING(gen_random_uuid()::text, 1, 8)), 'Wallet Auto', 'verified', $6)
+		 RETURNING id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, approved_by, status, verified_at, created_at`,
 		userID, days, finalAmt, cpPtr, disc, &now,
-	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
+	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.ApprovedBy, &p.Status, &p.VerifiedAt, &p.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -2106,29 +2114,41 @@ func (s *PgStore) DeleteCoupon(ctx context.Context, id string) error {
 func (s *PgStore) GetAdminFinanceSummary(ctx context.Context, statusFilter string) (*FinanceSummary, error) {
 	var sum FinanceSummary
 	_ = s.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(lifetime_paid_bdt), 0), COALESCE(SUM(wallet_balance_bdt), 0) FROM users`,
-	).Scan(&sum.TotalLifetimeRevenueBDT, &sum.TotalWalletBalanceBDT)
+		`SELECT COALESCE(SUM(wallet_balance_bdt), 0) FROM users`,
+	).Scan(&sum.TotalWalletBalanceBDT)
 
 	_ = s.pool.QueryRow(ctx,
 		`SELECT
+		   COALESCE(SUM(GREATEST(sent_amount_bdt, amount_bdt)) FILTER (WHERE status = 'verified' AND method IN ('bkash', 'manual')), 0),
+		   COALESCE(SUM(amount_bdt) FILTER (WHERE status = 'verified' AND payment_type = 'subscription' AND days_added > 0), 0),
+		   COUNT(*) FILTER (WHERE status = 'verified' AND payment_type = 'subscription' AND days_added > 0),
 		   COUNT(*) FILTER (WHERE status = 'pending'),
 		   COUNT(*) FILTER (WHERE status = 'verified'),
 		   COUNT(*) FILTER (WHERE status = 'rejected')
 		 FROM payments`,
-	).Scan(&sum.PendingCount, &sum.ApprovedCount, &sum.RejectedCount)
+	).Scan(&sum.TotalLifetimeRevenueBDT, &sum.TotalPurchasedBDT, &sum.TotalPurchaseCount, &sum.PendingCount, &sum.ApprovedCount, &sum.RejectedCount)
 
 	lbRows, err := s.pool.Query(ctx,
-		`SELECT id, email, lifetime_paid_bdt, wallet_balance_bdt, billing_status, next_payment_at
-		 FROM users
-		 WHERE role <> 'admin' AND (lifetime_paid_bdt > 0 OR wallet_balance_bdt > 0 OR billing_status = 'active')
-		 ORDER BY lifetime_paid_bdt DESC, wallet_balance_bdt DESC
+		`SELECT u.id, u.email,
+		        COALESCE(SUM(GREATEST(p.sent_amount_bdt, p.amount_bdt)) FILTER (WHERE p.status = 'verified' AND p.method IN ('bkash', 'manual')), 0) AS paid_bdt,
+		        COALESCE(SUM(p.amount_bdt) FILTER (WHERE p.status = 'verified' AND p.payment_type = 'subscription' AND p.days_added > 0), 0) AS purchased_bdt,
+		        COUNT(*) FILTER (WHERE p.status = 'verified' AND p.payment_type = 'subscription' AND p.days_added > 0) AS purchase_count,
+		        u.wallet_balance_bdt, u.billing_status, u.next_payment_at
+		 FROM users u
+		 LEFT JOIN payments p ON p.user_id = u.id
+		 WHERE u.role <> 'admin'
+		 GROUP BY u.id
+		 HAVING COALESCE(SUM(GREATEST(p.sent_amount_bdt, p.amount_bdt)) FILTER (WHERE p.status = 'verified'), 0) > 0
+		     OR u.wallet_balance_bdt > 0
+		     OR u.billing_status = 'active'
+		 ORDER BY paid_bdt DESC, purchased_bdt DESC, u.wallet_balance_bdt DESC
 		 LIMIT 20`,
 	)
 	if err == nil {
 		defer lbRows.Close()
 		for lbRows.Next() {
 			var le LeaderboardEntry
-			if lbRows.Scan(&le.UserID, &le.Email, &le.LifetimePaidBDT, &le.WalletBalanceBDT, &le.BillingStatus, &le.NextPaymentAt) == nil {
+			if lbRows.Scan(&le.UserID, &le.Email, &le.LifetimePaidBDT, &le.PurchasedBDT, &le.PurchaseCount, &le.WalletBalanceBDT, &le.BillingStatus, &le.NextPaymentAt) == nil {
 				sum.Leaderboard = append(sum.Leaderboard, le)
 			}
 		}
@@ -2141,7 +2161,7 @@ func (s *PgStore) GetAdminFinanceSummary(ctx context.Context, statusFilter strin
 		args = append(args, statusFilter)
 	}
 	q := fmt.Sprintf(
-		`SELECT p.id, p.user_id, p.days_added, p.amount_bdt, p.sent_amount_bdt, p.wallet_credited_bdt, p.method, p.payment_type, p.coupon_code, p.discount_bdt, p.trx_id, p.sender_phone, p.payment_time, p.proof_drive_file_id, p.status, p.verified_at, p.created_at,
+		`SELECT p.id, p.user_id, p.days_added, p.amount_bdt, p.sent_amount_bdt, p.wallet_credited_bdt, p.method, p.payment_type, p.coupon_code, p.discount_bdt, p.trx_id, p.sender_phone, p.payment_time, p.proof_drive_file_id, p.approved_by, p.status, p.verified_at, p.created_at,
 		        u.email, sms.amount_bdt, sms.sender_phone, sms.sms_time
 		 FROM payments p
 		 JOIN users u ON u.id = p.user_id
@@ -2157,7 +2177,7 @@ func (s *PgStore) GetAdminFinanceSummary(ctx context.Context, statusFilter strin
 			var item PendingPaymentRecord
 			if lRows.Scan(
 				&item.ID, &item.UserID, &item.DaysAdded, &item.AmountBDT, &item.SentAmountBDT, &item.WalletCreditedBDT, &item.Method, &item.PaymentType, &item.CouponCode, &item.DiscountBDT, &item.TrxID,
-				&item.SenderPhone, &item.PaymentTime, &item.ProofDriveFileID, &item.Status, &item.VerifiedAt, &item.CreatedAt,
+				&item.SenderPhone, &item.PaymentTime, &item.ProofDriveFileID, &item.ApprovedBy, &item.Status, &item.VerifiedAt, &item.CreatedAt,
 				&item.UserEmail, &item.SMSAmountBDT, &item.SMSSender, &item.SMSTime,
 			) == nil {
 				sum.Ledger = append(sum.Ledger, item)
