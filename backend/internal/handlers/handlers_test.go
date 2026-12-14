@@ -47,10 +47,10 @@ func (m *mockStore) SetSetting(ctx context.Context, key, value string) error {
 	m.settings[key] = value
 	return nil
 }
-func (m *mockStore) ListInvites(ctx context.Context) ([]db.InviteRecord, error) {
+func (m *mockStore) ListInvites(ctx context.Context, createdByFilter *string) ([]db.InviteRecord, error) {
 	return nil, nil
 }
-func (m *mockStore) DeleteInvite(ctx context.Context, code string) error {
+func (m *mockStore) DeleteInvite(ctx context.Context, code string, modIDFilter *string) error {
 	return nil
 }
 func (m *mockStore) ListUsers(ctx context.Context) ([]db.User, error) {
@@ -88,7 +88,13 @@ func (m *mockStore) GetSystemStats(ctx context.Context) (*db.SystemStats, error)
 	return &db.SystemStats{TotalUsers: int64(len(m.users))}, nil
 }
 
-func (m *mockStore) CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time) error {
+func (m *mockStore) CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time, createdBy *string) error {
+	return nil
+}
+func (m *mockStore) CreateInviteFromModPool(ctx context.Context, modID, code string, quotaBytes int64, label *string, expiresAt *time.Time) error {
+	return nil
+}
+func (m *mockStore) UpdateModPoolLimit(ctx context.Context, userID string, limitBytes int64) error {
 	return nil
 }
 func (m *mockStore) SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error {

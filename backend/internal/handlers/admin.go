@@ -25,6 +25,7 @@ type updateUserRequest struct {
 	IsActive          *bool   `json:"is_active"`
 	Role              *string `json:"role"`
 	CanOAuthMigrate   *bool   `json:"can_oauth_migrate"`
+	ModPoolLimitBytes *int64  `json:"mod_pool_limit_bytes"`
 }
 
 // GetStats returns aggregate user, file, share, and real Master Google Drive storage metrics.
@@ -71,19 +72,23 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetUser, err := h.Store.GetUserByID(r.Context(), targetID)
-	if err != nil {
+	if callerRole == "moderator" {
+		writeError(w, http.StatusForbidden, "moderators allocate storage via invites and cannot edit existing users")
+		return
+	}
+
+	if _, err := h.Store.GetUserByID(r.Context(), targetID); err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
 
-	if callerRole == "moderator" {
-		if req.IsActive != nil || req.Role != nil || req.CanOAuthMigrate != nil {
-			writeError(w, http.StatusForbidden, "moderators can only allocate user storage quotas")
+	if req.ModPoolLimitBytes != nil {
+		if *req.ModPoolLimitBytes < 0 {
+			writeError(w, http.StatusBadRequest, "mod_pool_limit_bytes cannot be negative")
 			return
 		}
-		if targetUser.Role != "user" {
-			writeError(w, http.StatusForbidden, "moderators cannot modify admin or moderator accounts")
+		if err := h.Store.UpdateModPoolLimit(r.Context(), targetID, *req.ModPoolLimitBytes); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to update moderator pool limit")
 			return
 		}
 	}
@@ -200,9 +205,14 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
-// ListInvites returns all invite codes and their usage status.
+// ListInvites returns active invite codes (moderators only see their own invites).
 func (h *AdminHandler) ListInvites(w http.ResponseWriter, r *http.Request) {
-	invites, err := h.Store.ListInvites(r.Context())
+	var filter *string
+	if RoleFromContext(r.Context()) == "moderator" {
+		uid, _ := UserIDFromContext(r.Context())
+		filter = &uid
+	}
+	invites, err := h.Store.ListInvites(r.Context(), filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list invites")
 		return
@@ -213,10 +223,15 @@ func (h *AdminHandler) ListInvites(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"invites": invites})
 }
 
-// RevokeInvite deletes an unused invite code.
+// RevokeInvite deletes an unused invite code (and refunds moderator pool if applicable).
 func (h *AdminHandler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
 	code := chi.URLParam(r, "code")
-	err := h.Store.DeleteInvite(r.Context(), code)
+	var filter *string
+	if RoleFromContext(r.Context()) == "moderator" {
+		uid, _ := UserIDFromContext(r.Context())
+		filter = &uid
+	}
+	err := h.Store.DeleteInvite(r.Context(), code, filter)
 	if errors.Is(err, db.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "unused invite not found")
 		return

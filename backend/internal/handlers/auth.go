@@ -174,9 +174,24 @@ func (h *AuthHandler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		expiresAt = &t
 	}
 
-	if err := h.Store.CreateInvite(r.Context(), code, req.QuotaBytes, label, expiresAt); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to persist invite")
-		return
+	callerID, _ := UserIDFromContext(r.Context())
+	callerRole := RoleFromContext(r.Context())
+
+	if callerRole == "moderator" {
+		err = h.Store.CreateInviteFromModPool(r.Context(), callerID, code, req.QuotaBytes, label, expiresAt)
+		if errors.Is(err, db.ErrQuotaExceeded) {
+			writeError(w, http.StatusForbidden, "moderator invite pool limit exceeded")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to persist moderator invite")
+			return
+		}
+	} else {
+		if err := h.Store.CreateInvite(r.Context(), code, req.QuotaBytes, label, expiresAt, &callerID); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to persist invite")
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{

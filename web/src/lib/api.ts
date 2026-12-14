@@ -27,6 +27,8 @@ export interface User {
   can_oauth_migrate?: boolean;
   storage_quota_bytes: number;
   storage_used_bytes: number;
+  mod_pool_limit_bytes?: number;
+  mod_pool_used_bytes?: number;
 }
 
 export interface FileItem {

@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS users (
     drive_root_folder_id VARCHAR(255) NOT NULL,
     storage_quota_bytes BIGINT NOT NULL DEFAULT 536870912000, -- Default 500GB
     storage_used_bytes BIGINT NOT NULL DEFAULT 0 CHECK (storage_used_bytes >= 0),
+    mod_pool_limit_bytes BIGINT NOT NULL DEFAULT 0,
+    mod_pool_used_bytes BIGINT NOT NULL DEFAULT 0 CHECK (mod_pool_used_bytes >= 0),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
@@ -33,6 +35,7 @@ CREATE TABLE IF NOT EXISTS invites (
     assigned_quota_bytes BIGINT NOT NULL DEFAULT 536870912000,
     is_used BOOLEAN NOT NULL DEFAULT FALSE,
     used_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
     expires_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );

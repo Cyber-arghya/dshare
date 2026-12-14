@@ -13,7 +13,8 @@ import (
 var (
 	ErrNotFound     = errors.New("record not found")
 	ErrInvalidInvite = errors.New("invite code is invalid or already used")
-	ErrEmailExists  = errors.New("email already registered")
+	ErrEmailExists   = errors.New("email already registered")
+	ErrQuotaExceeded = errors.New("quota exceeded")
 )
 
 // User represents a tenant account in the private cloud.
@@ -27,6 +28,8 @@ type User struct {
 	DriveRootFolderID string    `json:"drive_root_folder_id"`
 	StorageQuotaBytes int64     `json:"storage_quota_bytes"`
 	StorageUsedBytes  int64     `json:"storage_used_bytes"`
+	ModPoolLimitBytes int64     `json:"mod_pool_limit_bytes"`
+	ModPoolUsedBytes  int64     `json:"mod_pool_used_bytes"`
 	CreatedAt         time.Time `json:"created_at"`
 }
 
@@ -38,6 +41,7 @@ type InviteRecord struct {
 	IsUsed             bool       `json:"is_used"`
 	UsedBy             *string    `json:"used_by,omitempty"`
 	UsedByEmail        *string    `json:"used_by_email,omitempty"`
+	CreatedBy          *string    `json:"created_by,omitempty"`
 	ExpiresAt          *time.Time `json:"expires_at,omitempty"`
 	CreatedAt          time.Time  `json:"created_at"`
 }
@@ -167,9 +171,11 @@ type LinkedGmail struct {
 type Store interface {
 	GetSetting(ctx context.Context, key string) (string, error)
 	SetSetting(ctx context.Context, key, value string) error
-	CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time) error
-	ListInvites(ctx context.Context) ([]InviteRecord, error)
-	DeleteInvite(ctx context.Context, code string) error
+	CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time, createdBy *string) error
+	CreateInviteFromModPool(ctx context.Context, modID, code string, quotaBytes int64, label *string, expiresAt *time.Time) error
+	ListInvites(ctx context.Context, createdByFilter *string) ([]InviteRecord, error)
+	DeleteInvite(ctx context.Context, code string, modIDFilter *string) error
+	UpdateModPoolLimit(ctx context.Context, userID string, limitBytes int64) error
 	RegisterWithInvite(ctx context.Context, email, passwordHash, inviteCode, driveRootFolderID string) (*User, error)
 	CountUsers(ctx context.Context) (int64, error)
 	CreateAdminUser(ctx context.Context, email, passwordHash, driveRootFolderID string, quotaBytes int64) (*User, error)
@@ -254,12 +260,47 @@ func (s *PgStore) Close() {
 	s.pool.Close()
 }
 
-func (s *PgStore) CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time) error {
+func (s *PgStore) CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time, createdBy *string) error {
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO invites (code, assigned_quota_bytes, label, expires_at) VALUES ($1, $2, $3, $4)`,
-		code, quotaBytes, label, expiresAt,
+		`INSERT INTO invites (code, assigned_quota_bytes, label, expires_at, created_by) VALUES ($1, $2, $3, $4, $5)`,
+		code, quotaBytes, label, expiresAt, createdBy,
 	)
 	return err
+}
+
+func (s *PgStore) CreateInviteFromModPool(ctx context.Context, modID, code string, quotaBytes int64, label *string, expiresAt *time.Time) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var limitBytes, usedBytes int64
+	err = tx.QueryRow(ctx,
+		`SELECT mod_pool_limit_bytes, mod_pool_used_bytes FROM users WHERE id = $1 FOR UPDATE`,
+		modID,
+	).Scan(&limitBytes, &usedBytes)
+	if err != nil {
+		return err
+	}
+	if usedBytes+quotaBytes > limitBytes {
+		return ErrQuotaExceeded
+	}
+
+	if _, err := tx.Exec(ctx,
+		`UPDATE users SET mod_pool_used_bytes = mod_pool_used_bytes + $1 WHERE id = $2`,
+		quotaBytes, modID,
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO invites (code, assigned_quota_bytes, label, expires_at, created_by) VALUES ($1, $2, $3, $4, $5)`,
+		code, quotaBytes, label, expiresAt, modID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *PgStore) CountUsers(ctx context.Context) (int64, error) {
@@ -273,9 +314,9 @@ func (s *PgStore) CreateAdminUser(ctx context.Context, email, passwordHash, driv
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO users (email, password_hash, role, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes)
 		 VALUES ($1, $2, 'admin', TRUE, $3, $4)
-		 RETURNING id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at`,
+		 RETURNING id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, created_at`,
 		email, passwordHash, driveRootFolderID, quotaBytes,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -319,9 +360,9 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 	err = tx.QueryRow(ctx,
 		`INSERT INTO users (email, password_hash, role, drive_root_folder_id, storage_quota_bytes)
 		 VALUES ($1, $2, 'user', $3, $4)
-		 RETURNING id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at`,
+		 RETURNING id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, created_at`,
 		email, passwordHash, driveRootFolderID, quotaBytes,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -343,10 +384,10 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 func (s *PgStore) GetUserByEmail(ctx context.Context, email string) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
+		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, created_at
 		 FROM users WHERE email = $1`,
 		email,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -359,10 +400,10 @@ func (s *PgStore) GetUserByEmail(ctx context.Context, email string) (*User, erro
 func (s *PgStore) GetUserByID(ctx context.Context, userID string) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
+		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, created_at
 		 FROM users WHERE id = $1`,
 		userID,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -392,7 +433,7 @@ func (s *PgStore) SetSetting(ctx context.Context, key, value string) error {
 
 func (s *PgStore) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, created_at
+		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, created_at
 		 FROM users ORDER BY created_at ASC`,
 	)
 	if err != nil {
@@ -403,7 +444,7 @@ func (s *PgStore) ListUsers(ctx context.Context) ([]User, error) {
 	var users []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.CreatedAt); err != nil {
 			return nil, err
 		}
 		users = append(users, u)
@@ -442,14 +483,27 @@ func (s *PgStore) DeleteUser(ctx context.Context, userID string) (string, error)
 	return driveFolderID, err
 }
 
-func (s *PgStore) ListInvites(ctx context.Context) ([]InviteRecord, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT i.code, i.label, i.assigned_quota_bytes, i.is_used, i.used_by, u.email, i.expires_at, i.created_at
-		 FROM invites i
-		 LEFT JOIN users u ON u.id = i.used_by
-		 WHERE i.is_used = FALSE AND (i.expires_at IS NULL OR i.expires_at > TIMEZONE('utc', NOW()))
-		 ORDER BY i.created_at DESC`,
-	)
+func (s *PgStore) ListInvites(ctx context.Context, createdByFilter *string) ([]InviteRecord, error) {
+	var rows pgx.Rows
+	var err error
+	if createdByFilter != nil {
+		rows, err = s.pool.Query(ctx,
+			`SELECT i.code, i.label, i.assigned_quota_bytes, i.is_used, i.used_by, u.email, i.created_by, i.expires_at, i.created_at
+			 FROM invites i
+			 LEFT JOIN users u ON u.id = i.used_by
+			 WHERE i.is_used = FALSE AND i.created_by = $1 AND (i.expires_at IS NULL OR i.expires_at > TIMEZONE('utc', NOW()))
+			 ORDER BY i.created_at DESC`,
+			*createdByFilter,
+		)
+	} else {
+		rows, err = s.pool.Query(ctx,
+			`SELECT i.code, i.label, i.assigned_quota_bytes, i.is_used, i.used_by, u.email, i.created_by, i.expires_at, i.created_at
+			 FROM invites i
+			 LEFT JOIN users u ON u.id = i.used_by
+			 WHERE i.is_used = FALSE AND (i.expires_at IS NULL OR i.expires_at > TIMEZONE('utc', NOW()))
+			 ORDER BY i.created_at DESC`,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -458,12 +512,23 @@ func (s *PgStore) ListInvites(ctx context.Context) ([]InviteRecord, error) {
 	var invites []InviteRecord
 	for rows.Next() {
 		var inv InviteRecord
-		if err := rows.Scan(&inv.Code, &inv.Label, &inv.AssignedQuotaBytes, &inv.IsUsed, &inv.UsedBy, &inv.UsedByEmail, &inv.ExpiresAt, &inv.CreatedAt); err != nil {
+		if err := rows.Scan(&inv.Code, &inv.Label, &inv.AssignedQuotaBytes, &inv.IsUsed, &inv.UsedBy, &inv.UsedByEmail, &inv.CreatedBy, &inv.ExpiresAt, &inv.CreatedAt); err != nil {
 			return nil, err
 		}
 		invites = append(invites, inv)
 	}
 	return invites, rows.Err()
+}
+
+func (s *PgStore) UpdateModPoolLimit(ctx context.Context, userID string, limitBytes int64) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE users SET mod_pool_limit_bytes = $1 WHERE id = $2`, limitBytes, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PgStore) SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error {
@@ -518,15 +583,40 @@ func (s *PgStore) ResetPasswordByToken(ctx context.Context, tokenHash, newPasswo
 	return nil
 }
 
-func (s *PgStore) DeleteInvite(ctx context.Context, code string) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM invites WHERE code = $1 AND is_used = FALSE`, code)
+func (s *PgStore) DeleteInvite(ctx context.Context, code string, modIDFilter *string) error {
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
+	defer tx.Rollback(ctx)
+
+	var quotaBytes int64
+	var createdBy *string
+	if modIDFilter != nil {
+		err = tx.QueryRow(ctx,
+			`DELETE FROM invites WHERE code = $1 AND is_used = FALSE AND created_by = $2 RETURNING assigned_quota_bytes, created_by`,
+			code, *modIDFilter,
+		).Scan(&quotaBytes, &createdBy)
+	} else {
+		err = tx.QueryRow(ctx,
+			`DELETE FROM invites WHERE code = $1 AND is_used = FALSE RETURNING assigned_quota_bytes, created_by`,
+			code,
+		).Scan(&quotaBytes, &createdBy)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+
+	if createdBy != nil && quotaBytes > 0 {
+		_, _ = tx.Exec(ctx,
+			`UPDATE users SET mod_pool_used_bytes = GREATEST(0, mod_pool_used_bytes - $1) WHERE id = $2 AND role = 'moderator'`,
+			quotaBytes, *createdBy,
+		)
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *PgStore) GetSystemStats(ctx context.Context) (*SystemStats, error) {

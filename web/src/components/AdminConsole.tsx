@@ -59,6 +59,7 @@ export function AdminConsole({
   const [inviteLabel, setInviteLabel] = useState("");
   const [inviteExpiryHours, setInviteExpiryHours] = useState("0");
   const [editingQuota, setEditingQuota] = useState<Record<string, string>>({});
+  const [editingModPool, setEditingModPool] = useState<Record<string, string>>({});
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [resetCopiedId, setResetCopiedId] = useState<string | null>(null);
   const [userSearch, setUserSearch] = useState("");
@@ -79,10 +80,13 @@ export function AdminConsole({
       setUsers(u.users);
       setInvites(i.invites);
       const qMap: Record<string, string> = {};
+      const mMap: Record<string, string> = {};
       for (const usr of u.users) {
         qMap[usr.id] = String(Math.round(usr.storage_quota_bytes / 1073741824));
+        mMap[usr.id] = String(Math.round((usr.mod_pool_limit_bytes ?? 0) / 1073741824));
       }
       setEditingQuota(qMap);
+      setEditingModPool(mMap);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -99,16 +103,35 @@ export function AdminConsole({
     setError(null);
     const gb = Number(inviteQuotaGB) || 500;
     const hours = Number(inviteExpiryHours) || 0;
-    await apiFetch("/admin/invites", {
-      method: "POST",
-      body: JSON.stringify({
-        quota_bytes: gb * 1024 * 1024 * 1024,
-        label: inviteLabel.trim() || undefined,
-        expires_in_hours: hours > 0 ? hours : undefined,
-      }),
-    });
-    setInviteLabel("");
-    await loadAll();
+    try {
+      await apiFetch("/admin/invites", {
+        method: "POST",
+        body: JSON.stringify({
+          quota_bytes: gb * 1024 * 1024 * 1024,
+          label: inviteLabel.trim() || undefined,
+          expires_in_hours: hours > 0 ? hours : undefined,
+        }),
+      });
+      setInviteLabel("");
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleUpdateModPool = async (userId: string) => {
+    setError(null);
+    const gb = Math.max(0, Number(editingModPool[userId] ?? 0));
+    try {
+      await apiFetch(`/admin/users/${userId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ mod_pool_limit_bytes: gb * 1024 * 1024 * 1024 }),
+      });
+      setNotice(`Moderator invite pool updated to ${gb} GB.`);
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
   };
 
   const handleRevokeInvite = async (code: string) => {
@@ -233,6 +256,26 @@ export function AdminConsole({
         </div>
       )}
 
+      {/* Moderator Invite Pool Banner (shown to logged-in Moderators) */}
+      {!isAdmin && (() => {
+        const me = users.find((x) => x.id === currentAdminId);
+        if (!me) return null;
+        const limit = me.mod_pool_limit_bytes ?? 0;
+        const used = me.mod_pool_used_bytes ?? 0;
+        const rem = Math.max(0, limit - used);
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs text-sky-200">
+            <span>
+              <strong>Moderator Invite Pool:</strong> {formatBytes(used)} allocated of{" "}
+              {formatBytes(limit)} ({formatBytes(rem)} remaining)
+            </span>
+            <span className="text-slate-400">
+              You can mint unlimited invites within your pool. Existing user quotas are locked after invite.
+            </span>
+          </div>
+        );
+      })()}
+
       {/* System Stats */}
       {stats && (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
@@ -333,7 +376,7 @@ export function AdminConsole({
 
         <div className="divide-y divide-slate-800">
           {filteredUsers.map((u) => {
-            const canEditQuota = isAdmin || u.role === "user";
+            const canEditQuota = isAdmin;
             return (
               <div
                 key={u.id}
@@ -366,6 +409,12 @@ export function AdminConsole({
                   <p className="mt-0.5 text-xs text-slate-400">
                     Used: {formatBytes(u.storage_used_bytes)} / {formatBytes(u.storage_quota_bytes)} · Joined{" "}
                     {new Date(u.created_at).toLocaleDateString()}
+                    {u.role === "moderator" && (
+                      <span className="ml-2 text-sky-300">
+                        · Mod Pool: {formatBytes(u.mod_pool_used_bytes ?? 0)} /{" "}
+                        {formatBytes(u.mod_pool_limit_bytes ?? 0)}
+                      </span>
+                    )}
                   </p>
                 </div>
 
@@ -388,6 +437,29 @@ export function AdminConsole({
                         className="rounded bg-slate-800 px-2 py-1 text-xs text-slate-200 hover:bg-slate-700"
                       >
                         Save Quota
+                      </button>
+                    </div>
+                  )}
+
+                  {isAdmin && u.role === "moderator" && (
+                    <div className="flex items-center gap-1">
+                      <span className="text-[11px] text-sky-300">Mod Pool:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={editingModPool[u.id] ?? "0"}
+                        onChange={(e) =>
+                          setEditingModPool((prev) => ({ ...prev, [u.id]: e.target.value }))
+                        }
+                        className="w-20 rounded border border-sky-500/40 bg-slate-950 px-2 py-1 text-xs text-slate-100"
+                      />
+                      <span className="text-xs text-slate-500">GB</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleUpdateModPool(u.id)}
+                        className="rounded bg-sky-600/30 px-2 py-1 text-xs text-sky-200 hover:bg-sky-600/50"
+                      >
+                        Save Pool
                       </button>
                     </div>
                   )}
