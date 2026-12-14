@@ -18,7 +18,23 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { apiFetch, formatBytes, User } from "@/lib/api";
+import { API_BASE, apiFetch, ensureApiBase, formatBytes, getToken, User } from "@/lib/api";
+
+interface BillingPlan {
+  label: string;
+  days: number;
+  amount_bdt: number;
+}
+
+interface PaymentRecord {
+  id: string;
+  amount_bdt: number;
+  days_added: number;
+  trx_id: string;
+  method: string;
+  status: string;
+  created_at: string;
+}
 
 interface AdminUser extends User {
   is_active: boolean;
@@ -84,9 +100,19 @@ export function AdminConsole({
   const [modalNextPayment, setModalNextPayment] = useState("");
   const [modalBillingStatus, setModalBillingStatus] = useState("free");
   const [savingModal, setSavingModal] = useState(false);
+  const [modalPayments, setModalPayments] = useState<PaymentRecord[]>([]);
+  const [payDays, setPayDays] = useState("30");
+  const [payAmountBDT, setPayAmountBDT] = useState("");
+  const [payTrxID, setPayTrxID] = useState("");
 
-  const openManageModal = (u: AdminUser) => {
-    setManagedUser(u);
+  // Admin bKash & Termux Billing Settings state
+  const [bkashNumber, setBkashNumber] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
+  const [billingPlans, setBillingPlans] = useState<BillingPlan[]>([]);
+  const [savingBilling, setSavingBilling] = useState(false);
+  const [secretCopied, setSecretCopied] = useState(false);
+
+  const syncModalFields = useCallback((u: AdminUser) => {
     setModalQuotaGB(String(Math.round(u.storage_quota_bytes / 1073741824)));
     setModalModPoolGB(String(Math.round((u.mod_pool_limit_bytes ?? 0) / 1073741824)));
     setModalPhone(u.contact_phone || "");
@@ -94,20 +120,60 @@ export function AdminConsole({
     setModalNextPayment(
       u.next_payment_at ? new Date(u.next_payment_at).toISOString().slice(0, 10) : ""
     );
-    setModalBillingStatus(u.billing_status || "free");
+    setModalBillingStatus(u.billing_status === "free" ? "free" : "active");
+  }, []);
+
+  const loadUserPayments = useCallback(async (userId: string) => {
+    try {
+      const res = await apiFetch<{ payments: PaymentRecord[] }>(`/admin/users/${userId}/payments`);
+      setModalPayments(res.payments || []);
+    } catch {
+      setModalPayments([]);
+    }
+  }, []);
+
+  const openManageModal = (u: AdminUser) => {
+    setManagedUser(u);
+    syncModalFields(u);
+    setPayDays("30");
+    setPayAmountBDT("");
+    setPayTrxID("");
+    void loadUserPayments(u.id);
   };
+
+  useEffect(() => {
+    if (managedUser) {
+      syncModalFields(managedUser);
+    }
+  }, [managedUser, syncModalFields]);
 
   const loadAll = useCallback(async () => {
     setError(null);
     try {
-      const [s, u, i] = await Promise.all([
+      const reqs: [
+        Promise<SystemStats>,
+        Promise<{ users: AdminUser[] }>,
+        Promise<{ invites: InviteItem[] }>,
+        Promise<{ bkash_number: string; webhook_secret: string; plans: BillingPlan[] } | null>,
+      ] = [
         apiFetch<SystemStats>("/admin/stats"),
         apiFetch<{ users: AdminUser[] }>("/admin/users"),
         apiFetch<{ invites: InviteItem[] }>("/admin/invites"),
-      ]);
+        isAdmin
+          ? apiFetch<{ bkash_number: string; webhook_secret: string; plans: BillingPlan[] }>(
+              "/admin/billing-settings"
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ];
+      const [s, u, i, b] = await Promise.all(reqs);
       setStats(s);
       setUsers(u.users);
       setInvites(i.invites);
+      if (b) {
+        setBkashNumber(b.bkash_number || "");
+        setWebhookSecret(b.webhook_secret || "");
+        setBillingPlans(b.plans || []);
+      }
       setManagedUser((prev) =>
         prev ? u.users.find((x) => x.id === prev.id) || null : null
       );
@@ -116,10 +182,44 @@ export function AdminConsole({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     void loadAll();
+  }, [loadAll]);
+
+  // 0-delay SSE Live Updates for user signups, quota updates & bKash payments
+  useEffect(() => {
+    const token = getToken();
+    if (!token) return;
+    const ctrl = new AbortController();
+    (async () => {
+      try {
+        const base = await ensureApiBase();
+        const res = await fetch(`${base}/events/stream`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: ctrl.signal,
+        });
+        if (!res.ok || !res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = decoder.decode(value, { stream: true });
+          if (
+            chunk.includes("user_joined") ||
+            chunk.includes("user_updated") ||
+            chunk.includes("payment_updated")
+          ) {
+            void loadAll();
+          }
+        }
+      } catch {
+        // Stream closed on unmount
+      }
+    })();
+    return () => ctrl.abort();
   }, [loadAll]);
 
   const handleMintInvite = async (e: React.FormEvent) => {
@@ -190,17 +290,52 @@ export function AdminConsole({
     }
   };
 
-  const handleMarkPaid = async (user: AdminUser) => {
+  const handleMarkPaid = async (
+    user: AdminUser,
+    days = 30,
+    amountBDT = 0,
+    trxID = ""
+  ) => {
     setError(null);
     try {
       await apiFetch(`/admin/users/${user.id}/mark-paid`, {
         method: "POST",
-        body: JSON.stringify({ days: 30 }),
+        body: JSON.stringify({
+          days: Math.max(1, days),
+          amount_bdt: Math.max(0, amountBDT),
+          trx_id: trxID.trim(),
+        }),
       });
-      setNotice(`Marked ${user.email} paid (+30 days) and active.`);
+      setNotice(`Marked ${user.email} paid (+${days} days) and active.`);
+      setPayAmountBDT("");
+      setPayTrxID("");
+      await loadAll();
+      if (managedUser?.id === user.id) {
+        await loadUserPayments(user.id);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleSaveBillingSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingBilling(true);
+    setError(null);
+    try {
+      await apiFetch("/admin/billing-settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          bkash_number: bkashNumber.trim(),
+          plans: billingPlans,
+        }),
+      });
+      setNotice("Saved bKash & Plan settings.");
       await loadAll();
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setSavingBilling(false);
     }
   };
 
@@ -515,37 +650,63 @@ export function AdminConsole({
           </div>
 
           <form onSubmit={handleMintInvite} className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={inviteLabel}
-              onChange={(e) => setInviteLabel(e.target.value)}
-              placeholder="Label (e.g. For Rahim)"
-              className="w-36 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
-            />
-            <input
-              type="number"
-              min={1}
-              value={inviteQuotaGB}
-              onChange={(e) => setInviteQuotaGB(e.target.value)}
-              className="w-20 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
-            />
-            <span className="text-xs text-slate-400">GB</span>
-            <select
-              value={inviteExpiryHours}
-              onChange={(e) => setInviteExpiryHours(e.target.value)}
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
-            >
-              <option value="0">Never expires</option>
-              <option value="24">Expires in 24h</option>
-              <option value="168">Expires in 7d</option>
-              <option value="720">Expires in 30d</option>
-            </select>
-            <button
-              type="submit"
-              className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
-            >
-              Generate Invite
-            </button>
+            {(() => {
+              const me = users.find((x) => x.id === currentAdminId);
+              const maxInviteGB = !isAdmin
+                ? me
+                  ? Math.floor(
+                      Math.max(0, (me.mod_pool_limit_bytes ?? 0) - (me.mod_pool_used_bytes ?? 0)) /
+                        1073741824
+                    )
+                  : 0
+                : stats
+                  ? Math.floor(stats.available_pool_bytes / 1073741824)
+                  : 0;
+              const inviteNum = Number(inviteQuotaGB) || 0;
+              const isInviteOver = inviteNum > maxInviteGB;
+              return (
+                <>
+                  <input
+                    type="text"
+                    value={inviteLabel}
+                    onChange={(e) => setInviteLabel(e.target.value)}
+                    placeholder="Label (e.g. For Rahim)"
+                    className="w-36 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      value={inviteQuotaGB}
+                      onChange={(e) => setInviteQuotaGB(e.target.value)}
+                      className={`w-20 rounded border bg-slate-950 px-2 py-1 text-xs text-slate-100 ${
+                        isInviteOver ? "border-rose-500 text-rose-300" : "border-slate-700"
+                      }`}
+                    />
+                    <span className={`text-xs ${isInviteOver ? "text-rose-400" : "text-slate-400"}`}>
+                      GB (Max: {maxInviteGB})
+                    </span>
+                  </div>
+                  <select
+                    value={inviteExpiryHours}
+                    onChange={(e) => setInviteExpiryHours(e.target.value)}
+                    className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+                  >
+                    <option value="0">Never expires</option>
+                    <option value="24">Expires in 24h</option>
+                    <option value="168">Expires in 7d</option>
+                    <option value="720">Expires in 30d</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={isInviteOver || inviteNum <= 0}
+                    className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Generate Invite
+                  </button>
+                </>
+              );
+            })()}
           </form>
         </div>
 
@@ -595,8 +756,124 @@ export function AdminConsole({
         </div>
       </section>
 
+      {/* bKash Personal & Termux SMS Auto-Verifier Settings (Admin only) */}
+      {isAdmin && (
+        <section className="rounded-xl border border-slate-800 bg-slate-900">
+          <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <CreditCard className="h-4 w-4 text-pink-400" />
+              <h2 className="text-sm font-semibold text-slate-100">
+                bKash Payment Portal &amp; Termux SMS Auto-Verifier
+              </h2>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveBillingSettings} className="space-y-4 p-4 text-xs">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block font-medium text-slate-300">
+                  Personal bKash Number (Send Money)
+                </label>
+                <input
+                  type="text"
+                  value={bkashNumber}
+                  onChange={(e) => setBkashNumber(e.target.value)}
+                  placeholder="01XXXXXXXXX"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-300">
+                  Termux Webhook Secret (X-Webhook-Secret)
+                </label>
+                <div className="mt-1 flex items-center gap-2">
+                  <code className="flex-1 truncate rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-emerald-300">
+                    {webhookSecret || "Generating..."}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!webhookSecret) return;
+                      void navigator.clipboard.writeText(webhookSecret);
+                      setSecretCopied(true);
+                      setTimeout(() => setSecretCopied(false), 1500);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-2 text-slate-200 hover:bg-slate-800"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    {secretCopied ? "Copied!" : "Copy"}
+                  </button>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Webhook URL: <code className="text-sky-300">{API_BASE}/webhooks/bkash-sms</code>
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block font-medium text-slate-300">
+                Subscription Plans (BDT)
+              </label>
+              <div className="grid gap-2 sm:grid-cols-4">
+                {billingPlans.map((p, idx) => (
+                  <div
+                    key={`${p.label}-${idx}`}
+                    className="rounded-lg border border-slate-800 bg-slate-950 p-2.5"
+                  >
+                    <div className="font-semibold text-slate-200">
+                      {p.label} ({p.days}d)
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        value={p.amount_bdt}
+                        onChange={(e) => {
+                          const val = Number(e.target.value) || 0;
+                          setBillingPlans((prev) =>
+                            prev.map((item, j) => (j === idx ? { ...item, amount_bdt: val } : item))
+                          );
+                        }}
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
+                      />
+                      <span className="text-slate-400">BDT</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingBilling}
+                className="rounded-lg bg-pink-600 px-4 py-1.5 font-semibold text-white hover:bg-pink-500 disabled:opacity-50"
+              >
+                {savingBilling ? "Saving..." : "Save bKash Settings"}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
       {/* Manage User Details Modal */}
-      {managedUser && isAdmin && (
+      {managedUser && isAdmin && (() => {
+        const maxUserQuotaGB = stats
+          ? Math.floor((managedUser.storage_quota_bytes + stats.available_pool_bytes) / 1073741824)
+          : 0;
+        const maxModPoolGB = stats
+          ? Math.floor(
+              ((managedUser.mod_pool_limit_bytes ?? 0) + stats.available_pool_bytes) / 1073741824
+            )
+          : 0;
+        const isQuotaOverMax = Boolean(stats) && (Number(modalQuotaGB) || 0) > maxUserQuotaGB;
+        const isModPoolOverMax =
+          managedUser.role === "moderator" &&
+          Boolean(stats) &&
+          (Number(modalModPoolGB) || 0) > maxModPoolGB;
+
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
           <form
             onSubmit={handleSaveModal}
@@ -623,27 +900,55 @@ export function AdminConsole({
             <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block font-medium text-slate-300">Storage Quota (GB)</label>
+                  <div className="flex items-center justify-between">
+                    <label className="block font-medium text-slate-300">Storage Quota (GB)</label>
+                    {stats && (
+                      <span className={isQuotaOverMax ? "text-rose-400" : "text-slate-400"}>
+                        Max allowed: {maxUserQuotaGB} GB
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="number"
                     min={1}
                     value={modalQuotaGB}
                     onChange={(e) => setModalQuotaGB(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                    className={`mt-1 w-full rounded-lg border bg-slate-950 px-3 py-2 text-slate-100 ${
+                      isQuotaOverMax ? "border-rose-500 text-rose-300" : "border-slate-700"
+                    }`}
                   />
+                  {isQuotaOverMax && (
+                    <p className="mt-1 text-[11px] text-rose-400">
+                      Exceeds available Drive pool ({maxUserQuotaGB} GB max).
+                    </p>
+                  )}
                 </div>
                 {managedUser.role === "moderator" && (
                   <div>
-                    <label className="block font-medium text-sky-300">
-                      Moderator Invite Pool (GB)
-                    </label>
+                    <div className="flex items-center justify-between">
+                      <label className="block font-medium text-sky-300">
+                        Moderator Invite Pool (GB)
+                      </label>
+                      {stats && (
+                        <span className={isModPoolOverMax ? "text-rose-400" : "text-slate-400"}>
+                          Max: {maxModPoolGB} GB
+                        </span>
+                      )}
+                    </div>
                     <input
                       type="number"
                       min={0}
                       value={modalModPoolGB}
                       onChange={(e) => setModalModPoolGB(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-sky-500/40 bg-slate-950 px-3 py-2 text-slate-100"
+                      className={`mt-1 w-full rounded-lg border bg-slate-950 px-3 py-2 text-slate-100 ${
+                        isModPoolOverMax ? "border-rose-500 text-rose-300" : "border-sky-500/40"
+                      }`}
                     />
+                    {isModPoolOverMax && (
+                      <p className="mt-1 text-[11px] text-rose-400">
+                        Exceeds available Drive pool ({maxModPoolGB} GB max).
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -670,27 +975,91 @@ export function AdminConsole({
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block font-medium text-slate-300">Billing Status</label>
-                  <select
-                    value={modalBillingStatus}
-                    onChange={(e) => setModalBillingStatus(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-                  >
-                    <option value="free">Free</option>
-                    <option value="active">Paid (Active)</option>
-                    <option value="grace">Overdue (7-Day Grace)</option>
-                    <option value="suspended_unpaid">Suspended (Unpaid)</option>
-                  </select>
+              <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block font-medium text-slate-300">Plan Mode</label>
+                    <select
+                      value={modalBillingStatus}
+                      onChange={(e) => setModalBillingStatus(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                    >
+                      <option value="free">Free Plan (No Expiry)</option>
+                      <option value="active">Paid Plan (Auto-Calculated)</option>
+                    </select>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Overdue (7d grace) &amp; Suspended auto-calculate from Next Payment Date.
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-300">
+                      Quick Extend Paid Access
+                    </label>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {[
+                        { label: "+30d", days: 30 },
+                        { label: "+90d", days: 90 },
+                        { label: "+180d", days: 180 },
+                        { label: "+365d", days: 365 },
+                      ].map((opt) => (
+                        <button
+                          key={opt.days}
+                          type="button"
+                          onClick={() => {
+                            setPayDays(String(opt.days));
+                            void handleMarkPaid(
+                              managedUser,
+                              opt.days,
+                              Number(payAmountBDT) || 0,
+                              payTrxID
+                            );
+                          }}
+                          className="rounded-lg bg-emerald-600/90 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-500"
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
-                <div className="flex items-end">
+
+                <div className="grid gap-2 pt-1 sm:grid-cols-4">
+                  <input
+                    type="number"
+                    min={1}
+                    value={payDays}
+                    onChange={(e) => setPayDays(e.target.value)}
+                    placeholder="Days"
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    value={payAmountBDT}
+                    onChange={(e) => setPayAmountBDT(e.target.value)}
+                    placeholder="Amount BDT"
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                  />
+                  <input
+                    type="text"
+                    value={payTrxID}
+                    onChange={(e) => setPayTrxID(e.target.value)}
+                    placeholder="TrxID (optional)"
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                  />
                   <button
                     type="button"
-                    onClick={() => void handleMarkPaid(managedUser)}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 font-semibold text-white hover:bg-emerald-500"
+                    onClick={() =>
+                      void handleMarkPaid(
+                        managedUser,
+                        Number(payDays) || 30,
+                        Number(payAmountBDT) || 0,
+                        payTrxID
+                      )
+                    }
+                    className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
                   >
-                    <CreditCard className="h-3.5 w-3.5" /> Mark Paid (+30 Days)
+                    <CreditCard className="h-3.5 w-3.5" /> Record Pay
                   </button>
                 </div>
               </div>
@@ -705,6 +1074,34 @@ export function AdminConsole({
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
                 />
               </div>
+
+              {modalPayments.length > 0 && (
+                <div>
+                  <label className="mb-1 block font-medium text-slate-300">
+                    Recent Payment History
+                  </label>
+                  <div className="max-h-28 space-y-1 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950 p-2">
+                    {modalPayments.map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between text-[11px] text-slate-300"
+                      >
+                        <span>
+                          {p.amount_bdt > 0 ? `${p.amount_bdt} BDT · ` : ""}+{p.days_added}d ·{" "}
+                          <code className="text-sky-300">{p.trx_id}</code> ({p.method})
+                        </span>
+                        <span
+                          className={
+                            p.status === "verified" ? "text-emerald-400" : "text-amber-300"
+                          }
+                        >
+                          {p.status} · {new Date(p.created_at).toLocaleDateString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {managedUser.id !== currentAdminId && (
                 <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3">
@@ -787,15 +1184,16 @@ export function AdminConsole({
               </button>
               <button
                 type="submit"
-                disabled={savingModal}
-                className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                disabled={savingModal || isQuotaOverMax || isModPoolOverMax}
+                className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {savingModal ? "Saving..." : "Save Changes"}
               </button>
             </div>
           </form>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

@@ -53,9 +53,15 @@ func main() {
 		JWTSecret: cfg.JWTSecret,
 		JWTExpiry: time.Duration(cfg.JWTExpirationHours) * time.Hour,
 	}
+	eventHub := handlers.NewEventHub()
 	adminHandler := &handlers.AdminHandler{
 		Store: store,
 		Drive: driveClient,
+		Hub:   eventHub,
+	}
+	billingHandler := &handlers.BillingHandler{
+		Store: store,
+		Hub:   eventHub,
 	}
 
 	authHandler := &handlers.AuthHandler{
@@ -67,6 +73,7 @@ func main() {
 		JWTSecret:           cfg.JWTSecret,
 		JWTExpiry:           time.Duration(cfg.JWTExpirationHours) * time.Hour,
 		BootstrapSecret:     cfg.AdminBootstrapSecret,
+		Hub:                 eventHub,
 	}
 	fileHandler := &handlers.FileHandler{
 		Store:     store,
@@ -116,12 +123,16 @@ func main() {
 	r.Get("/files/{id}/stream", fileHandler.StreamMedia)
 	r.Get("/files/{id}/thumbnail", fileHandler.GetThumbnail)
 	r.Get("/migrate/google/callback", migrateHandler.GoogleCallback)
+	r.Post("/webhooks/bkash-sms", billingHandler.IngestBkashSMSWebhook)
 
 	// Authenticated routes
 	r.Group(func(r chi.Router) {
 		r.Use(handlers.RequireAuth(cfg.JWTSecret, store))
 
 		r.Get("/auth/me", authHandler.Me)
+		r.Get("/billing/config", billingHandler.GetUserBilling)
+		r.Post("/billing/submit", billingHandler.SubmitBkashPayment)
+		r.Get("/events/stream", billingHandler.StreamEvents)
 		r.Get("/notifications", adminHandler.ListNotifications)
 		r.Post("/notifications/read-all", adminHandler.MarkAllNotificationsRead)
 		r.Post("/notifications/{id}/read", adminHandler.MarkNotificationRead)
@@ -186,6 +197,9 @@ func main() {
 			r.Delete("/admin/users/{id}", adminHandler.DeleteUser)
 			r.Post("/admin/users/{id}/reset-link", adminHandler.CreateResetLink)
 			r.Post("/admin/users/{id}/mark-paid", adminHandler.MarkUserPaid)
+			r.Get("/admin/users/{id}/payments", billingHandler.ListUserPaymentsAdmin)
+			r.Get("/admin/billing-settings", billingHandler.GetAdminBillingSettings)
+			r.Put("/admin/billing-settings", billingHandler.UpdateAdminBillingSettings)
 		})
 	})
 

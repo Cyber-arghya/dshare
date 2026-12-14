@@ -121,6 +121,18 @@ func (m *mockStore) MarkNotificationRead(ctx context.Context, id, userID string)
 func (m *mockStore) MarkAllNotificationsRead(ctx context.Context, userID string) error {
 	return nil
 }
+func (m *mockStore) RecordManualPayment(ctx context.Context, userID string, days, amountBDT int, noteTrx string) error {
+	return nil
+}
+func (m *mockStore) SubmitBkashPayment(ctx context.Context, userID string, days, amountBDT int, trxID, senderPhone string) (*db.PaymentRecord, bool, error) {
+	return &db.PaymentRecord{ID: "p-1", Status: "pending"}, false, nil
+}
+func (m *mockStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT int, senderPhone, rawSMS string) (string, error) {
+	return "", nil
+}
+func (m *mockStore) ListUserPayments(ctx context.Context, userID string) ([]db.PaymentRecord, error) {
+	return nil, nil
+}
 func (m *mockStore) SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error {
 	return nil
 }

@@ -1,0 +1,294 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { Check, CheckCircle2, Copy, CreditCard, RefreshCw, X } from "lucide-react";
+import { API_BASE, apiFetch, getToken, User } from "@/lib/api";
+
+export interface BillingPlan {
+  label: string;
+  days: number;
+  amount_bdt: number;
+}
+
+export interface PaymentItem {
+  id: string;
+  days_added: number;
+  amount_bdt: number;
+  method: string;
+  trx_id?: string | null;
+  sender_phone?: string | null;
+  status: string;
+  verified_at?: string | null;
+  created_at: string;
+}
+
+export function BillingModal({
+  user,
+  onClose,
+  onUpdated,
+}: {
+  user: User;
+  onClose: () => void;
+  onUpdated: () => void;
+}) {
+  const [bkashNumber, setBkashNumber] = useState("");
+  const [plans, setPlans] = useState<BillingPlan[]>([]);
+  const [payments, setPayments] = useState<PaymentItem[]>([]);
+  const [selectedPlanIdx, setSelectedPlanIdx] = useState(0);
+  const [trxId, setTrxId] = useState("");
+  const [senderPhone, setSenderPhone] = useState("");
+  const [copiedNum, setCopiedNum] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadBilling = useCallback(async () => {
+    try {
+      const res = await apiFetch<{
+        bkash_number: string;
+        plans: BillingPlan[];
+        payments: PaymentItem[];
+      }>("/billing/config");
+      setBkashNumber(res.bkash_number || "");
+      setPlans(res.plans || []);
+      setPayments(res.payments || []);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBilling();
+  }, [loadBilling]);
+
+  // 0-delay SSE auto-refresh when Termux SMS webhook verifies a pending TrxID
+  useEffect(() => {
+    const token = getToken();
+    if (!token) return;
+    const ctrl = new AbortController();
+
+    fetch(`${API_BASE}/events/stream`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: ctrl.signal,
+    })
+      .then(async (res) => {
+        if (!res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const chunk = decoder.decode(value, { stream: true });
+          if (chunk.includes("payment_updated")) {
+            void loadBilling();
+            onUpdated();
+          }
+        }
+      })
+      .catch(() => {});
+
+    return () => ctrl.abort();
+  }, [loadBilling, onUpdated]);
+
+  const activePlan = plans[selectedPlanIdx];
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePlan || !trxId.trim()) return;
+    setSubmitting(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await apiFetch<{ auto_matched: boolean }>("/billing/submit", {
+        method: "POST",
+        body: JSON.stringify({
+          days: activePlan.days,
+          amount_bdt: activePlan.amount_bdt,
+          trx_id: trxId.trim(),
+          sender_phone: senderPhone.trim(),
+        }),
+      });
+      setTrxId("");
+      setSenderPhone("");
+      if (res.auto_matched) {
+        setStatusMsg(`Payment verified! Added +${activePlan.days} days to your vault.`);
+        onUpdated();
+      } else {
+        setStatusMsg("TrxID submitted! Waiting for bKash SMS confirmation (auto-activates in seconds).");
+      }
+      await loadBilling();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <CreditCard className="h-5 w-5 text-emerald-400" />
+            <div>
+              <h2 className="text-sm font-bold text-slate-100">Subscription & bKash Payment</h2>
+              <p className="text-xs text-slate-400">
+                Status: <span className="uppercase text-sky-300">{user.billing_status || "free"}</span>
+                {user.next_payment_at
+                  ? ` · Valid until ${new Date(user.next_payment_at).toLocaleDateString()}`
+                  : ""}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+          {/* Plan Picker */}
+          <div>
+            <p className="mb-2 font-semibold text-slate-200">1. Choose Duration</p>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {plans.map((p, idx) => (
+                <button
+                  key={p.days}
+                  type="button"
+                  onClick={() => setSelectedPlanIdx(idx)}
+                  className={`rounded-xl border p-2.5 text-left transition ${
+                    selectedPlanIdx === idx
+                      ? "border-emerald-400 bg-emerald-500/15 text-emerald-200"
+                      : "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500"
+                  }`}
+                >
+                  <p className="font-semibold">{p.label}</p>
+                  <p className="mt-0.5 text-[11px] text-slate-400">{p.amount_bdt} BDT</p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* bKash Send Money Instructions */}
+          <div className="rounded-xl border border-pink-500/30 bg-pink-500/10 p-3.5">
+            <p className="font-semibold text-pink-200">2. bKash Send Money (Personal)</p>
+            {bkashNumber ? (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-slate-300">
+                    Send{" "}
+                    <strong className="text-white">{activePlan?.amount_bdt ?? 0} BDT</strong> to{" "}
+                    <code className="rounded bg-slate-950 px-2 py-0.5 text-sm font-bold text-pink-300">
+                      {bkashNumber}
+                    </code>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(bkashNumber);
+                    setCopiedNum(true);
+                    setTimeout(() => setCopiedNum(false), 1500);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-pink-400/40 bg-slate-950 px-2.5 py-1 text-pink-200 hover:bg-slate-800"
+                >
+                  {copiedNum ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedNum ? "Copied" : "Copy Number"}
+                </button>
+              </div>
+            ) : (
+              <p className="mt-1 text-slate-400">
+                Admin has not configured a bKash number yet. Contact your administrator.
+              </p>
+            )}
+          </div>
+
+          {/* Submit TrxID */}
+          <form onSubmit={handleSubmit} className="space-y-3">
+            <p className="font-semibold text-slate-200">3. Enter bKash TrxID for Auto-Verification</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input
+                type="text"
+                required
+                value={trxId}
+                onChange={(e) => setTrxId(e.target.value)}
+                placeholder="TrxID (e.g. BL91K2M3N4)"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 uppercase text-slate-100 focus:border-emerald-500 focus:outline-none"
+              />
+              <input
+                type="text"
+                value={senderPhone}
+                onChange={(e) => setSenderPhone(e.target.value)}
+                placeholder="Your bKash number (optional)"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            {error && <p className="text-rose-400">{error}</p>}
+            {statusMsg && (
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-200">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{statusMsg}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting || !activePlan}
+              className="w-full rounded-lg bg-emerald-600 py-2 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {submitting ? "Verifying..." : "Verify Payment"}
+            </button>
+          </form>
+
+          {/* Payment History */}
+          <div className="border-t border-slate-800 pt-3">
+            <div className="mb-2 flex items-center justify-between">
+              <p className="font-semibold text-slate-300">Payment History</p>
+              <button
+                type="button"
+                onClick={() => void loadBilling()}
+                className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200"
+              >
+                <RefreshCw className="h-3 w-3" /> Refresh
+              </button>
+            </div>
+            {payments.length === 0 ? (
+              <p className="text-slate-500">No payments recorded yet.</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {payments.map((p) => (
+                  <li
+                    key={p.id}
+                    className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-2"
+                  >
+                    <div>
+                      <span className="font-medium text-slate-200">
+                        +{p.days_added} days ({p.amount_bdt} BDT)
+                      </span>
+                      {p.trx_id && (
+                        <span className="ml-2 text-slate-500">TrxID: {p.trx_id}</span>
+                      )}
+                    </div>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                        p.status === "verified"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-amber-500/20 text-amber-300"
+                      }`}
+                    >
+                      {p.status}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

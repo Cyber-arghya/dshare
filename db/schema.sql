@@ -129,6 +129,33 @@ CREATE TABLE IF NOT EXISTS notifications (
 
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, created_at DESC);
 
+-- 9. PAYMENTS & BKASH SMS INBOX TABLES
+CREATE TABLE IF NOT EXISTS payments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    days_added INT NOT NULL CHECK (days_added > 0),
+    amount_bdt INT NOT NULL DEFAULT 0,
+    method VARCHAR(32) NOT NULL DEFAULT 'bkash' CHECK (method IN ('bkash', 'manual')),
+    trx_id VARCHAR(64) UNIQUE,
+    sender_phone VARCHAR(32),
+    status VARCHAR(32) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'verified', 'rejected')),
+    verified_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bkash_sms_inbox (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    trx_id VARCHAR(64) UNIQUE NOT NULL,
+    amount_bdt INT NOT NULL,
+    sender_phone VARCHAR(32),
+    raw_sms TEXT NOT NULL,
+    is_matched BOOLEAN NOT NULL DEFAULT FALSE,
+    received_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_payments_trx ON payments(trx_id);
+
 -- PERFORMANCE INDEXES
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_files_user_id ON files(user_id);

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   CloudDownload,
+  CreditCard,
   FolderHeart,
   HardDrive,
   Image as ImageIcon,
@@ -23,6 +24,7 @@ import {
 } from "@/lib/api";
 import { AdminConsole } from "@/components/AdminConsole";
 import { AlbumsPanel } from "@/components/AlbumsPanel";
+import { BillingModal } from "@/components/BillingModal";
 import { BinPanel } from "@/components/BinPanel";
 import { Crumb, FileManager } from "@/components/FileManager";
 import { MigrationPanel } from "@/components/MigrationPanel";
@@ -85,6 +87,7 @@ export default function HomePage() {
   const [files, setFiles] = useState<FileItem[]>([]);
   const [crumbs, setCrumbs] = useState<Crumb[]>([{ id: null, name: "My Vault" }]);
   const [shareTarget, setShareTarget] = useState<FileItem | null>(null);
+  const [showBilling, setShowBilling] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<FileItem | null>(null);
   const [previewSiblings, setPreviewSiblings] = useState<FileItem[]>([]);
 
@@ -524,6 +527,16 @@ export default function HomePage() {
 
             <button
               type="button"
+              onClick={() => setShowBilling(true)}
+              title="Billing & bKash Renewal"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
+            >
+              <CreditCard className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Billing</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleLogout}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
             >
@@ -549,6 +562,13 @@ export default function HomePage() {
             <strong>Payment Overdue:</strong> Your Dshare subscription is in a 7-day grace period.
             Please complete payment to prevent automatic account suspension.
           </span>
+          <button
+            type="button"
+            onClick={() => setShowBilling(true)}
+            className="rounded-lg bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-500"
+          >
+            Pay via bKash
+          </button>
         </div>
       )}
 
@@ -626,6 +646,13 @@ export default function HomePage() {
       )}
 
       <ShareDialog file={shareTarget} onClose={() => setShareTarget(null)} />
+      {showBilling && (
+        <BillingModal
+          user={user}
+          onClose={() => setShowBilling(false)}
+          onUpdated={() => void refreshProfile()}
+        />
+      )}
       <PreviewDialog
         file={previewTarget}
         siblings={previewSiblings.length > 0 ? previewSiblings : files}

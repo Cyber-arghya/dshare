@@ -52,6 +52,20 @@ type NotificationRecord struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// PaymentRecord tracks a subscription payment (bKash auto-verified or manual).
+type PaymentRecord struct {
+	ID          string     `json:"id"`
+	UserID      string     `json:"user_id"`
+	DaysAdded   int        `json:"days_added"`
+	AmountBDT   int        `json:"amount_bdt"`
+	Method      string     `json:"method"`
+	TrxID       *string    `json:"trx_id,omitempty"`
+	SenderPhone *string    `json:"sender_phone,omitempty"`
+	Status      string     `json:"status"`
+	VerifiedAt  *time.Time `json:"verified_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
 // InviteRecord represents an invite code and its usage metadata.
 type InviteRecord struct {
 	Code               string     `json:"code"`
@@ -216,6 +230,10 @@ type Store interface {
 	ListNotifications(ctx context.Context, userID string) ([]NotificationRecord, error)
 	MarkNotificationRead(ctx context.Context, id, userID string) error
 	MarkAllNotificationsRead(ctx context.Context, userID string) error
+	RecordManualPayment(ctx context.Context, userID string, days, amountBDT int, noteTrx string) error
+	SubmitBkashPayment(ctx context.Context, userID string, days, amountBDT int, trxID, senderPhone string) (*PaymentRecord, bool, error)
+	IngestBkashSMS(ctx context.Context, trxID string, amountBDT int, senderPhone, rawSMS string) (string, error)
+	ListUserPayments(ctx context.Context, userID string) ([]PaymentRecord, error)
 	DeleteUser(ctx context.Context, userID string) (string, error)
 	GetSystemStats(ctx context.Context) (*SystemStats, error)
 	ListFiles(ctx context.Context, userID string, parentFolderID *string) ([]FileRecord, error)
@@ -1515,4 +1533,144 @@ func (s *PgStore) DeleteLinkedGmail(ctx context.Context, id, userID string) erro
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *PgStore) RecordManualPayment(ctx context.Context, userID string, days, amountBDT int, noteTrx string) error {
+	var trx *string
+	if noteTrx != "" {
+		trx = &noteTrx
+	}
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO payments (user_id, days_added, amount_bdt, method, trx_id, status, verified_at)
+		 VALUES ($1, $2, $3, 'manual', $4, 'verified', TIMEZONE('utc', NOW()))`,
+		userID, days, amountBDT, trx,
+	)
+	return err
+}
+
+func (s *PgStore) SubmitBkashPayment(ctx context.Context, userID string, days, amountBDT int, trxID, senderPhone string) (*PaymentRecord, bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback(ctx)
+
+	var p PaymentRecord
+	var smsID string
+	var smsAmount int
+	smsErr := tx.QueryRow(ctx,
+		`SELECT id, amount_bdt FROM bkash_sms_inbox WHERE trx_id = $1 AND is_matched = FALSE FOR UPDATE`,
+		trxID,
+	).Scan(&smsID, &smsAmount)
+
+	matched := smsErr == nil && smsAmount >= amountBDT
+	status := "pending"
+	if matched {
+		status = "verified"
+	}
+
+	var sp *string
+	if senderPhone != "" {
+		sp = &senderPhone
+	}
+	err = tx.QueryRow(ctx,
+		`INSERT INTO payments (user_id, days_added, amount_bdt, method, trx_id, sender_phone, status, verified_at)
+		 VALUES ($1, $2, $3, 'bkash', $4, $5, $6, CASE WHEN $6 = 'verified' THEN TIMEZONE('utc', NOW()) ELSE NULL END)
+		 RETURNING id, user_id, days_added, amount_bdt, method, trx_id, sender_phone, status, verified_at, created_at`,
+		userID, days, amountBDT, trxID, sp, status,
+	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.Method, &p.TrxID, &p.SenderPhone, &p.Status, &p.VerifiedAt, &p.CreatedAt)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if matched {
+		_, _ = tx.Exec(ctx, `UPDATE bkash_sms_inbox SET is_matched = TRUE WHERE id = $1`, smsID)
+		_, _ = tx.Exec(ctx,
+			`UPDATE users
+			 SET billing_status = 'active',
+			     is_active = TRUE,
+			     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
+			 WHERE id = $2`,
+			fmt.Sprintf("%d", days), userID,
+		)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, false, err
+	}
+	return &p, matched, nil
+}
+
+func (s *PgStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT int, senderPhone, rawSMS string) (string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+
+	var sp *string
+	if senderPhone != "" {
+		sp = &senderPhone
+	}
+	_, err = tx.Exec(ctx,
+		`INSERT INTO bkash_sms_inbox (trx_id, amount_bdt, sender_phone, raw_sms)
+		 VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (trx_id) DO NOTHING`,
+		trxID, amountBDT, sp, rawSMS,
+	)
+	if err != nil {
+		return "", err
+	}
+
+	var payID, userID string
+	var days, reqAmount int
+	pErr := tx.QueryRow(ctx,
+		`SELECT id, user_id, days_added, amount_bdt
+		 FROM payments
+		 WHERE trx_id = $1 AND status = 'pending' FOR UPDATE`,
+		trxID,
+	).Scan(&payID, &userID, &days, &reqAmount)
+	if pErr == nil && amountBDT >= reqAmount {
+		_, _ = tx.Exec(ctx, `UPDATE payments SET status = 'verified', verified_at = TIMEZONE('utc', NOW()) WHERE id = $1`, payID)
+		_, _ = tx.Exec(ctx, `UPDATE bkash_sms_inbox SET is_matched = TRUE WHERE trx_id = $1`, trxID)
+		_, _ = tx.Exec(ctx,
+			`UPDATE users
+			 SET billing_status = 'active',
+			     is_active = TRUE,
+			     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
+			 WHERE id = $2`,
+			fmt.Sprintf("%d", days), userID,
+		)
+		if err := tx.Commit(ctx); err != nil {
+			return "", err
+		}
+		return userID, nil
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return "", nil
+}
+
+func (s *PgStore) ListUserPayments(ctx context.Context, userID string) ([]PaymentRecord, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, user_id, days_added, amount_bdt, method, trx_id, sender_phone, status, verified_at, created_at
+		 FROM payments WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []PaymentRecord
+	for rows.Next() {
+		var p PaymentRecord
+		if err := rows.Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.Method, &p.TrxID, &p.SenderPhone, &p.Status, &p.VerifiedAt, &p.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, p)
+	}
+	return list, rows.Err()
 }

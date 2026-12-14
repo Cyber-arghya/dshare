@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -19,6 +20,7 @@ import (
 type AdminHandler struct {
 	Store db.Store
 	Drive gdrive.DriveClient
+	Hub   *EventHub
 }
 
 type updateUserRequest struct {
@@ -43,6 +45,22 @@ func (h *AdminHandler) computeAvailablePool(ctx context.Context, stats *db.Syste
 		return 0
 	}
 	return avail
+}
+
+func (h *AdminHandler) maxAllowedPool(ctx context.Context) (int64, bool) {
+	if h.Drive == nil || !h.Drive.IsConfigured() {
+		return 0, false
+	}
+	dq, err := h.Drive.GetDriveQuota(ctx)
+	if err != nil || dq == nil || dq.Limit <= 0 {
+		return 0, false
+	}
+	stats, err := h.Store.GetSystemStats(ctx)
+	if err != nil {
+		return 0, false
+	}
+	stats.DriveLimitBytes = dq.Limit
+	return h.computeAvailablePool(ctx, stats), true
 }
 
 // GetStats returns aggregate user, file, share, and real Master Google Drive storage metrics.
@@ -106,6 +124,13 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "mod_pool_limit_bytes cannot be negative")
 			return
 		}
+		if avail, ok := h.maxAllowedPool(r.Context()); ok {
+			maxPool := targetUser.ModPoolLimitBytes + avail
+			if *req.ModPoolLimitBytes > maxPool {
+				writeError(w, http.StatusBadRequest, "moderator pool exceeds available Master Drive pool")
+				return
+			}
+		}
 		if err := h.Store.UpdateModPoolLimit(r.Context(), targetID, *req.ModPoolLimitBytes); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to update moderator pool limit")
 			return
@@ -150,6 +175,10 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.ContactPhone != nil || req.Notes != nil || req.NextPaymentAt != nil || req.BillingStatus != nil {
+		if req.BillingStatus != nil && *req.BillingStatus != "free" && *req.BillingStatus != "active" {
+			writeError(w, http.StatusBadRequest, "billing_status can only be set to free or active; overdue/suspension is auto-calculated")
+			return
+		}
 		if err := h.Store.UpdateUserDetails(r.Context(), targetID, req.ContactPhone, req.Notes, req.NextPaymentAt, req.BillingStatus); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to update user details")
 			return
@@ -176,6 +205,13 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "storage_quota_bytes must be positive")
 			return
 		}
+		if avail, ok := h.maxAllowedPool(r.Context()); ok {
+			maxQuota := targetUser.StorageQuotaBytes + avail
+			if *req.StorageQuotaBytes > maxQuota {
+				writeError(w, http.StatusBadRequest, "storage quota exceeds available Master Drive pool")
+				return
+			}
+		}
 		if err := h.Store.UpdateUserQuota(r.Context(), targetID, *req.StorageQuotaBytes); err != nil {
 			if errors.Is(err, db.ErrNotFound) {
 				writeError(w, http.StatusNotFound, "user not found")
@@ -191,6 +227,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
+	h.Hub.Broadcast("user_updated")
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -284,7 +321,9 @@ func (h *AdminHandler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
 }
 
 type markPaidRequest struct {
-	Days int `json:"days"`
+	Days      int    `json:"days"`
+	AmountBDT int    `json:"amount_bdt"`
+	TrxID     string `json:"trx_id"`
 }
 
 // MarkUserPaid extends a user's subscription by N days (default 30) and reactivates their account.
@@ -304,6 +343,8 @@ func (h *AdminHandler) MarkUserPaid(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to mark user paid")
 		return
 	}
+	_ = h.Store.RecordManualPayment(r.Context(), targetID, days, req.AmountBDT, strings.TrimSpace(req.TrxID))
+	h.Hub.Broadcast("payment_updated")
 	updated, _ := h.Store.GetUserByID(r.Context(), targetID)
 	writeJSON(w, http.StatusOK, updated)
 }

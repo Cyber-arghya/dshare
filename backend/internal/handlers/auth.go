@@ -37,6 +37,7 @@ type AuthHandler struct {
 	JWTSecret           string
 	JWTExpiry           time.Duration
 	BootstrapSecret     string
+	Hub                 *EventHub
 
 	mu          sync.RWMutex
 	loginStates map[string]googleLoginState
@@ -255,6 +256,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = h.Store.NotifyAdmins(r.Context(), "user_joined", "New User Joined", user.Email+" registered via invite.", "view_user", user.ID)
+	h.Hub.Broadcast("user_joined")
 
 	token, err := security.IssueJWT(user.ID, user.Role, h.JWTSecret, h.JWTExpiry)
 	if err != nil {
@@ -528,6 +530,7 @@ func (h *AuthHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		user = created
 		_ = h.Store.NotifyAdmins(r.Context(), "user_joined", "New User Joined", user.Email+" joined via Google Sign-In.", "view_user", user.ID)
+		h.Hub.Broadcast("user_joined")
 	} else if err != nil {
 		renderLoginResultHTML(w, http.StatusInternalServerError, "Database Error", "Failed to look up user account.")
 		return
