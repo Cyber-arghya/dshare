@@ -38,8 +38,14 @@ export function AdminCouponsPanel() {
     void loadCoupons();
   }, [loadCoupons]);
 
+  const valNum = Number(discountValue) || 0;
+  const isPercentInvalid = discountType === "percent" && (valNum <= 0 || valNum > 100);
+  const isFixedInvalid = discountType === "fixed" && valNum <= 0;
+  const isValueInvalid = isPercentInvalid || isFixedInvalid;
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isValueInvalid) return;
     setError(null);
     setNotice(null);
     try {
@@ -48,9 +54,9 @@ export function AdminCouponsPanel() {
         body: JSON.stringify({
           code: code.trim().toUpperCase(),
           discount_type: discountType,
-          discount_value: Number(discountValue) || 10,
+          discount_value: valNum,
           max_uses: Number(maxUses) || 50,
-          expires_in_days: Number(expiresDays) || 0,
+          expires_in_days: Math.max(0, Number(expiresDays) || 0),
         }),
       });
       setCode("");
@@ -82,51 +88,88 @@ export function AdminCouponsPanel() {
         {error && <p className="text-rose-400">{error}</p>}
         {notice && <p className="text-emerald-300">{notice}</p>}
 
-        <form onSubmit={handleCreate} className="grid gap-2 sm:grid-cols-6">
-          <input
-            type="text"
-            required
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            placeholder="Code (e.g. SAVE20)"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 uppercase text-slate-100"
-          />
-          <select
-            value={discountType}
-            onChange={(e) => setDiscountType(e.target.value as "percent" | "fixed")}
-            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
-          >
-            <option value="percent">% Percent</option>
-            <option value="fixed">৳ Fixed BDT</option>
-          </select>
-          <input
-            type="number"
-            required
-            min={1}
-            value={discountValue}
-            onChange={(e) => setDiscountValue(e.target.value)}
-            placeholder="Value"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-          />
-          <input
-            type="number"
-            min={1}
-            value={maxUses}
-            onChange={(e) => setMaxUses(e.target.value)}
-            placeholder="Max uses"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-          />
-          <input
-            type="number"
-            min={0}
-            value={expiresDays}
-            onChange={(e) => setExpiresDays(e.target.value)}
-            placeholder="Valid days (0=never)"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-          />
+        <form onSubmit={handleCreate} className="grid items-end gap-2.5 sm:grid-cols-6">
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+              Coupon Code
+            </label>
+            <input
+              type="text"
+              required
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              placeholder="e.g. SAVE20"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 uppercase text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+              Discount Type
+            </label>
+            <select
+              value={discountType}
+              onChange={(e) => setDiscountType(e.target.value as "percent" | "fixed")}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
+            >
+              <option value="percent">% Percent (Max 100%)</option>
+              <option value="fixed">৳ Fixed BDT</option>
+            </select>
+          </div>
+
+          <div>
+            <div className="mb-1 flex items-center justify-between text-[11px]">
+              <label className="font-medium text-slate-400">
+                {discountType === "percent" ? "Percent (%)" : "Amount (BDT)"}
+              </label>
+              {isPercentInvalid && <span className="text-rose-400">1–100% max</span>}
+            </div>
+            <input
+              type="number"
+              required
+              min={1}
+              max={discountType === "percent" ? 100 : undefined}
+              value={discountValue}
+              onChange={(e) => setDiscountValue(e.target.value)}
+              placeholder={discountType === "percent" ? "1-100" : "BDT"}
+              className={`w-full rounded-lg border bg-slate-950 px-3 py-2 text-slate-100 ${
+                isValueInvalid ? "border-rose-500 text-rose-300" : "border-slate-700"
+              }`}
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+              Max Uses
+            </label>
+            <input
+              type="number"
+              min={1}
+              value={maxUses}
+              onChange={(e) => setMaxUses(e.target.value)}
+              placeholder="e.g. 50"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-400">
+              Valid Days (0 = Never)
+            </label>
+            <input
+              type="number"
+              min={0}
+              value={expiresDays}
+              onChange={(e) => setExpiresDays(e.target.value)}
+              placeholder="30"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+            />
+          </div>
+
           <button
             type="submit"
-            className="inline-flex items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 py-2 font-semibold text-white hover:bg-indigo-500"
+            disabled={isValueInvalid || code.trim().length < 3}
+            className="inline-flex h-[34px] items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 py-2 font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" /> Create
           </button>

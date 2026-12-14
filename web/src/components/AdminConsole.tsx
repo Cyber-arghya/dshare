@@ -1043,32 +1043,91 @@ export function AdminConsole({
             </div>
 
             <div>
-              <label className="mb-1.5 block font-medium text-slate-300">
-                Subscription Plans (BDT)
-              </label>
-              <div className="grid gap-2 sm:grid-cols-4">
+              <div className="mb-2 flex items-center justify-between">
+                <label className="block font-medium text-slate-300">
+                  Dynamic Subscription Plans (Label, Days &amp; BDT)
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBillingPlans((prev) => [
+                      ...prev,
+                      { label: "Custom Plan", days: 30, amount_bdt: 100 },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/20"
+                >
+                  + Add Plan
+                </button>
+              </div>
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                 {billingPlans.map((p, idx) => (
                   <div
-                    key={`${p.label}-${idx}`}
-                    className="rounded-lg border border-slate-800 bg-slate-950 p-2.5"
+                    key={idx}
+                    className="space-y-2 rounded-lg border border-slate-800 bg-slate-950 p-3"
                   >
-                    <div className="font-semibold text-slate-200">
-                      {p.label} ({p.days}d)
-                    </div>
-                    <div className="mt-1.5 flex items-center gap-1.5">
+                    <div className="flex items-center justify-between gap-1.5">
                       <input
-                        type="number"
-                        min={1}
-                        value={p.amount_bdt}
+                        type="text"
+                        required
+                        value={p.label}
                         onChange={(e) => {
-                          const val = Number(e.target.value) || 0;
+                          const val = e.target.value;
                           setBillingPlans((prev) =>
-                            prev.map((item, j) => (j === idx ? { ...item, amount_bdt: val } : item))
+                            prev.map((item, j) => (j === idx ? { ...item, label: val } : item))
                           );
                         }}
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
+                        placeholder="Plan Name"
+                        className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-semibold text-slate-100"
                       />
-                      <span className="text-slate-400">BDT</span>
+                      {billingPlans.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBillingPlans((prev) => prev.filter((_, j) => j !== idx))
+                          }
+                          title="Remove Plan"
+                          className="rounded border border-rose-500/30 p-1 text-rose-400 hover:bg-rose-500/10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div>
+                        <span className="text-[10px] text-slate-500">Days</span>
+                        <input
+                          type="number"
+                          min={1}
+                          required
+                          value={p.days}
+                          onChange={(e) => {
+                            const val = Math.max(1, Number(e.target.value) || 1);
+                            setBillingPlans((prev) =>
+                              prev.map((item, j) => (j === idx ? { ...item, days: val } : item))
+                            );
+                          }}
+                          className="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500">Price (BDT)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          required
+                          value={p.amount_bdt}
+                          onChange={(e) => {
+                            const val = Math.max(1, Number(e.target.value) || 1);
+                            setBillingPlans((prev) =>
+                              prev.map((item, j) =>
+                                j === idx ? { ...item, amount_bdt: val } : item
+                              )
+                            );
+                          }}
+                          className="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
+                        />
+                      </div>
                     </div>
                   </div>
                 ))}

@@ -557,6 +557,13 @@ func (h *BillingHandler) UpdateAdminBillingSettings(w http.ResponseWriter, r *ht
 		return
 	}
 	if len(req.Plans) > 0 {
+		for i := range req.Plans {
+			req.Plans[i].Label = strings.TrimSpace(req.Plans[i].Label)
+			if req.Plans[i].Label == "" || req.Plans[i].Days <= 0 || req.Plans[i].AmountBDT <= 0 {
+				writeError(w, http.StatusBadRequest, "each plan must have a label, days > 0, and amount_bdt > 0")
+				return
+			}
+		}
 		raw, _ := json.Marshal(req.Plans)
 		if err := h.Store.SetSetting(r.Context(), "billing_plans", string(raw)); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to save billing plans to database")
