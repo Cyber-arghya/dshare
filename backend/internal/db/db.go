@@ -767,7 +767,7 @@ func (s *PgStore) MarkUserPaid(ctx context.Context, userID string, days int) err
 		`UPDATE users
 		 SET billing_status = 'active',
 		     is_active = TRUE,
-		     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
+		     next_payment_at = COALESCE(next_payment_at, TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
 		 WHERE id = $2`,
 		fmt.Sprintf("%d", days), userID,
 	)
@@ -1670,7 +1670,7 @@ func (s *PgStore) SubmitBkashPayment(ctx context.Context, userID string, days, p
 				     is_active = TRUE,
 				     wallet_balance_bdt = wallet_balance_bdt + $3,
 				     lifetime_paid_bdt = lifetime_paid_bdt + $4,
-				     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
+				     next_payment_at = COALESCE(next_payment_at, TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
 				 WHERE id = $2`,
 				fmt.Sprintf("%d", days), userID, excess, smsAmount,
 			)
@@ -1732,7 +1732,7 @@ func (s *PgStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT in
 				     is_active = TRUE,
 				     wallet_balance_bdt = wallet_balance_bdt + $3,
 				     lifetime_paid_bdt = lifetime_paid_bdt + $4,
-				     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
+				     next_payment_at = COALESCE(next_payment_at, TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
 				 WHERE id = $2`,
 				fmt.Sprintf("%d", days), userID, excess, amountBDT,
 			)
@@ -1867,7 +1867,7 @@ func (s *PgStore) ApprovePayment(ctx context.Context, paymentID string) (string,
 			     is_active = TRUE,
 			     wallet_balance_bdt = wallet_balance_bdt + $3,
 			     lifetime_paid_bdt = lifetime_paid_bdt + $4,
-			     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
+			     next_payment_at = COALESCE(next_payment_at, TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
 			 WHERE id = $2`,
 			fmt.Sprintf("%d", days), userID, excess, paidAmt,
 		); err != nil {
@@ -1907,7 +1907,7 @@ func (s *PgStore) PayWithWallet(ctx context.Context, userID string, days, amount
 		 SET wallet_balance_bdt = wallet_balance_bdt - $2,
 		     billing_status = 'active',
 		     is_active = TRUE,
-		     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($3 || ' days')::INTERVAL
+		     next_payment_at = COALESCE(next_payment_at, TIMEZONE('utc', NOW())) + ($3 || ' days')::INTERVAL
 		 WHERE id = $1 AND wallet_balance_bdt >= $2`,
 		userID, amountBDT, fmt.Sprintf("%d", days),
 	)
@@ -2021,7 +2021,7 @@ func (s *PgStore) SubscribeWithWallet(ctx context.Context, userID string, days, 
 		 SET wallet_balance_bdt = wallet_balance_bdt - $2,
 		     billing_status = 'active',
 		     is_active = TRUE,
-		     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($3 || ' days')::INTERVAL
+		     next_payment_at = COALESCE(next_payment_at, TIMEZONE('utc', NOW())) + ($3 || ' days')::INTERVAL
 		 WHERE id = $1 AND wallet_balance_bdt >= $2`,
 		userID, finalAmt, fmt.Sprintf("%d", days),
 	)

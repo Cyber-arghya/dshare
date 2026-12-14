@@ -115,9 +115,6 @@ export function AdminConsole({
   const [modalBillingStatus, setModalBillingStatus] = useState("free");
   const [savingModal, setSavingModal] = useState(false);
   const [modalPayments, setModalPayments] = useState<PaymentRecord[]>([]);
-  const [payDays, setPayDays] = useState("30");
-  const [payAmountBDT, setPayAmountBDT] = useState("");
-  const [payTrxID, setPayTrxID] = useState("");
 
   // Admin bKash & Termux Billing Settings state
   const [bkashNumber, setBkashNumber] = useState("");
@@ -152,9 +149,6 @@ export function AdminConsole({
   const openManageModal = (u: AdminUser) => {
     setManagedUser(u);
     syncModalFields(u);
-    setPayDays("30");
-    setPayAmountBDT("");
-    setPayTrxID("");
     void loadUserPayments(u.id);
   };
 
@@ -350,8 +344,6 @@ export function AdminConsole({
         }),
       });
       setNotice(`Marked ${user.email} paid (+${days} days) and active.`);
-      setPayAmountBDT("");
-      setPayTrxID("");
       await loadAll();
       if (managedUser?.id === user.id) {
         await loadUserPayments(user.id);
@@ -1266,93 +1258,19 @@ export function AdminConsole({
                 </div>
               </div>
 
-              <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="block font-medium text-slate-300">Plan Mode</label>
-                    <select
-                      value={modalBillingStatus}
-                      onChange={(e) => setModalBillingStatus(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-                    >
-                      <option value="free">Free Plan (No Expiry)</option>
-                      <option value="active">Paid Plan (Auto-Calculated)</option>
-                    </select>
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      Overdue (7d grace) &amp; Suspended auto-calculate from Next Payment Date.
-                    </p>
-                  </div>
-                  <div>
-                    <label className="block font-medium text-slate-300">
-                      Quick Extend Paid Access
-                    </label>
-                    <div className="mt-1 flex flex-wrap gap-1.5">
-                      {[
-                        { label: "+30d", days: 30 },
-                        { label: "+90d", days: 90 },
-                        { label: "+180d", days: 180 },
-                        { label: "+365d", days: 365 },
-                      ].map((opt) => (
-                        <button
-                          key={opt.days}
-                          type="button"
-                          onClick={() => {
-                            setPayDays(String(opt.days));
-                            void handleMarkPaid(
-                              managedUser,
-                              opt.days,
-                              Number(payAmountBDT) || 0,
-                              payTrxID
-                            );
-                          }}
-                          className="rounded-lg bg-emerald-600/90 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-500"
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid gap-2 pt-1 sm:grid-cols-4">
-                  <input
-                    type="number"
-                    min={1}
-                    value={payDays}
-                    onChange={(e) => setPayDays(e.target.value)}
-                    placeholder="Days"
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    value={payAmountBDT}
-                    onChange={(e) => setPayAmountBDT(e.target.value)}
-                    placeholder="Amount BDT"
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
-                  />
-                  <input
-                    type="text"
-                    value={payTrxID}
-                    onChange={(e) => setPayTrxID(e.target.value)}
-                    placeholder="TrxID (optional)"
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleMarkPaid(
-                        managedUser,
-                        Number(payDays) || 30,
-                        Number(payAmountBDT) || 0,
-                        payTrxID
-                      )
-                    }
-                    className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
-                  >
-                    <CreditCard className="h-3.5 w-3.5" /> Record Pay
-                  </button>
-                </div>
+              <div>
+                <label className="block font-medium text-slate-300">Plan Mode</label>
+                <select
+                  value={modalBillingStatus}
+                  onChange={(e) => setModalBillingStatus(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                >
+                  <option value="free">Free Plan (No Expiry)</option>
+                  <option value="active">Paid Plan (Auto-Suspend after Next Payment Date)</option>
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Account stays suspended if unpaid past Next Payment Date.
+                </p>
               </div>
 
               <div>
