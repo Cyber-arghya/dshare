@@ -76,11 +76,13 @@ Remove-Item $SecretsStaging -Recurse -Force
 
 # 5. Upload to Cloudflare R2 (2 small files = ~4 Class A ops/day << 1M free/month)
 Write-Host "[Dshare Backup] Uploading to Cloudflare R2 ($RemoteName`:$BucketName)..."
-& rclone copyto $DbZipPath "${RemoteName}:${BucketName}/db/dshare-db-$TodayTag.zip" --no-traverse
-& rclone copyto $SecretsZipPath "${RemoteName}:${BucketName}/secrets/dshare-secrets-latest.zip" --no-traverse
+& rclone copyto $DbZipPath "${RemoteName}:${BucketName}/db/dshare-db-$TodayTag.zip" --no-traverse --s3-no-check-bucket
+if ($LASTEXITCODE -ne 0) { throw "rclone failed uploading DB backup" }
+& rclone copyto $SecretsZipPath "${RemoteName}:${BucketName}/secrets/dshare-secrets-latest.zip" --no-traverse --s3-no-check-bucket
+if ($LASTEXITCODE -ne 0) { throw "rclone failed uploading secrets backup" }
 
 # 6. Prune DB backups older than 7 days to stay well under 10GB free storage
-& rclone delete "${RemoteName}:${BucketName}/db" --min-age "${RetentionDays}d" 2>$null
+& rclone delete "${RemoteName}:${BucketName}/db" --min-age "${RetentionDays}d" --s3-no-check-bucket 2>$null
 
 # Clean temp archives
 Remove-Item $DbZipPath -Force -ErrorAction SilentlyContinue
