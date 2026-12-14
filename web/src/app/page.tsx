@@ -27,6 +27,7 @@ import { BinPanel } from "@/components/BinPanel";
 import { Crumb, FileManager } from "@/components/FileManager";
 import { MigrationPanel } from "@/components/MigrationPanel";
 import { MySharesPanel } from "@/components/MySharesPanel";
+import { NotificationBell } from "@/components/NotificationBell";
 import { PhotosPanel } from "@/components/PhotosPanel";
 import { PreviewDialog } from "@/components/PreviewDialog";
 import { SetupWizard } from "@/components/SetupWizard";
@@ -515,6 +516,12 @@ export default function HomePage() {
               )}
             </div>
 
+            <NotificationBell
+              isAdmin={user.role === "admin"}
+              onOpenAdmin={() => switchTab("admin")}
+              onActionDone={() => void refreshProfile()}
+            />
+
             <button
               type="button"
               onClick={handleLogout}
@@ -534,6 +541,16 @@ export default function HomePage() {
           />
         </div>
       </header>
+
+      {/* 7-Day Grace Period Billing Warning Banner */}
+      {user.billing_status === "grace" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          <span>
+            <strong>Payment Overdue:</strong> Your Dshare subscription is in a 7-day grace period.
+            Please complete payment to prevent automatic account suspension.
+          </span>
+        </div>
+      )}
 
       {(user.role === "admin" || user.role === "moderator") && activeTab === "admin" ? (
         <AdminConsole currentAdminId={user.id} currentRole={user.role} />

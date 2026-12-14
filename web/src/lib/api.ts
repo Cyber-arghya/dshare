@@ -29,6 +29,11 @@ export interface User {
   storage_used_bytes: number;
   mod_pool_limit_bytes?: number;
   mod_pool_used_bytes?: number;
+  invited_by_email?: string | null;
+  contact_phone?: string | null;
+  notes?: string | null;
+  next_payment_at?: string | null;
+  billing_status?: "free" | "active" | "grace" | "suspended_unpaid";
 }
 
 export interface FileItem {

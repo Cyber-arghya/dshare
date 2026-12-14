@@ -97,6 +97,30 @@ func (m *mockStore) CreateInviteFromModPool(ctx context.Context, modID, code str
 func (m *mockStore) UpdateModPoolLimit(ctx context.Context, userID string, limitBytes int64) error {
 	return nil
 }
+func (m *mockStore) UpdateUserDetails(ctx context.Context, userID string, contactPhone, notes *string, nextPaymentAt *time.Time, billingStatus *string) error {
+	return nil
+}
+func (m *mockStore) MarkUserPaid(ctx context.Context, userID string, days int) error {
+	return nil
+}
+func (m *mockStore) ProcessBillingGraceAndSuspensions(ctx context.Context) error {
+	return nil
+}
+func (m *mockStore) GetTotalCommittedModRemaining(ctx context.Context) (int64, error) {
+	return 0, nil
+}
+func (m *mockStore) NotifyAdmins(ctx context.Context, typ, title, message, actionType, actionRefID string) error {
+	return nil
+}
+func (m *mockStore) ListNotifications(ctx context.Context, userID string) ([]db.NotificationRecord, error) {
+	return nil, nil
+}
+func (m *mockStore) MarkNotificationRead(ctx context.Context, id, userID string) error {
+	return nil
+}
+func (m *mockStore) MarkAllNotificationsRead(ctx context.Context, userID string) error {
+	return nil
+}
 func (m *mockStore) SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error {
 	return nil
 }

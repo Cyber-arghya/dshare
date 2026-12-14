@@ -244,14 +244,17 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		_ = h.Drive.DeleteFile(r.Context(), folderID)
 		switch {
 		case errors.Is(err, db.ErrInvalidInvite):
-			writeError(w, http.StatusForbidden, "invalid or already used invite code")
+			writeError(w, http.StatusForbidden, "invalid, expired, or already used invite code")
 		case errors.Is(err, db.ErrEmailExists):
 			writeError(w, http.StatusConflict, "email already registered")
+		case errors.Is(err, db.ErrQuotaExceeded):
+			writeError(w, http.StatusForbidden, "moderator invite storage pool is full")
 		default:
 			writeError(w, http.StatusInternalServerError, "registration failed")
 		}
 		return
 	}
+	_ = h.Store.NotifyAdmins(r.Context(), "user_joined", "New User Joined", user.Email+" registered via invite.", "view_user", user.ID)
 
 	token, err := security.IssueJWT(user.ID, user.Role, h.JWTSecret, h.JWTExpiry)
 	if err != nil {
@@ -516,10 +519,15 @@ func (h *AuthHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 		created, regErr := h.Store.RegisterWithInvite(r.Context(), email, pwHash, st.InviteCode, folderID)
 		if regErr != nil {
 			_ = h.Drive.DeleteFile(r.Context(), folderID)
+			if errors.Is(regErr, db.ErrQuotaExceeded) {
+				renderLoginResultHTML(w, http.StatusForbidden, "Pool Full", "Moderator invite storage pool is full. Contact your admin.")
+				return
+			}
 			renderLoginResultHTML(w, http.StatusBadRequest, "Invalid Invite", "Invite code is invalid, used, or expired.")
 			return
 		}
 		user = created
+		_ = h.Store.NotifyAdmins(r.Context(), "user_joined", "New User Joined", user.Email+" joined via Google Sign-In.", "view_user", user.ID)
 	} else if err != nil {
 		renderLoginResultHTML(w, http.StatusInternalServerError, "Database Error", "Failed to look up user account.")
 		return

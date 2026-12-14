@@ -25,6 +25,11 @@ CREATE TABLE IF NOT EXISTS users (
     storage_used_bytes BIGINT NOT NULL DEFAULT 0 CHECK (storage_used_bytes >= 0),
     mod_pool_limit_bytes BIGINT NOT NULL DEFAULT 0,
     mod_pool_used_bytes BIGINT NOT NULL DEFAULT 0 CHECK (mod_pool_used_bytes >= 0),
+    invited_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    contact_phone VARCHAR(64),
+    notes TEXT,
+    next_payment_at TIMESTAMP WITH TIME ZONE,
+    billing_status VARCHAR(32) NOT NULL DEFAULT 'free' CHECK (billing_status IN ('free', 'active', 'grace', 'suspended_unpaid')),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
@@ -108,6 +113,21 @@ CREATE TABLE IF NOT EXISTS migration_jobs (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
+
+-- 8. NOTIFICATIONS TABLE
+CREATE TABLE IF NOT EXISTS notifications (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    type VARCHAR(64) NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    message TEXT NOT NULL,
+    action_type VARCHAR(64),
+    action_ref_id VARCHAR(128),
+    is_read BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, created_at DESC);
 
 -- PERFORMANCE INDEXES
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);

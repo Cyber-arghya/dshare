@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -21,11 +22,27 @@ type AdminHandler struct {
 }
 
 type updateUserRequest struct {
-	StorageQuotaBytes *int64  `json:"storage_quota_bytes"`
-	IsActive          *bool   `json:"is_active"`
-	Role              *string `json:"role"`
-	CanOAuthMigrate   *bool   `json:"can_oauth_migrate"`
-	ModPoolLimitBytes *int64  `json:"mod_pool_limit_bytes"`
+	StorageQuotaBytes *int64     `json:"storage_quota_bytes"`
+	IsActive          *bool      `json:"is_active"`
+	Role              *string    `json:"role"`
+	CanOAuthMigrate   *bool      `json:"can_oauth_migrate"`
+	ModPoolLimitBytes *int64     `json:"mod_pool_limit_bytes"`
+	ContactPhone      *string    `json:"contact_phone"`
+	Notes             *string    `json:"notes"`
+	NextPaymentAt     *time.Time `json:"next_payment_at"`
+	BillingStatus     *string    `json:"billing_status"`
+}
+
+func (h *AdminHandler) computeAvailablePool(ctx context.Context, stats *db.SystemStats) int64 {
+	if stats.DriveLimitBytes <= 0 {
+		return 0
+	}
+	modRem, _ := h.Store.GetTotalCommittedModRemaining(ctx)
+	avail := stats.DriveLimitBytes - stats.TotalQuotaBytes - modRem
+	if avail < 0 {
+		return 0
+	}
+	return avail
 }
 
 // GetStats returns aggregate user, file, share, and real Master Google Drive storage metrics.
@@ -44,6 +61,7 @@ func (h *AdminHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	stats.AvailablePoolBytes = h.computeAvailablePool(r.Context(), stats)
 	writeJSON(w, http.StatusOK, stats)
 }
 
@@ -77,7 +95,8 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := h.Store.GetUserByID(r.Context(), targetID); err != nil {
+	targetUser, err := h.Store.GetUserByID(r.Context(), targetID)
+	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
@@ -112,6 +131,27 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := h.Store.UpdateUserRole(r.Context(), targetID, role); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to update user role")
+			return
+		}
+		// Auto-set default Moderator pool = Available Pool / 5 if not yet configured
+		if role == "moderator" && targetUser.ModPoolLimitBytes == 0 && req.ModPoolLimitBytes == nil {
+			defaultPool := int64(536870912000) // 500GB fallback if Drive stats unavailable
+			if stats, sErr := h.Store.GetSystemStats(r.Context()); sErr == nil && h.Drive != nil && h.Drive.IsConfigured() {
+				if dq, dErr := h.Drive.GetDriveQuota(r.Context()); dErr == nil && dq != nil {
+					stats.DriveLimitBytes = dq.Limit
+					avail := h.computeAvailablePool(r.Context(), stats)
+					if avail > 0 {
+						defaultPool = avail / 5
+					}
+				}
+			}
+			_ = h.Store.UpdateModPoolLimit(r.Context(), targetID, defaultPool)
+		}
+	}
+
+	if req.ContactPhone != nil || req.Notes != nil || req.NextPaymentAt != nil || req.BillingStatus != nil {
+		if err := h.Store.UpdateUserDetails(r.Context(), targetID, req.ContactPhone, req.Notes, req.NextPaymentAt, req.BillingStatus); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to update user details")
 			return
 		}
 	}
@@ -241,4 +281,58 @@ func (h *AdminHandler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
+}
+
+type markPaidRequest struct {
+	Days int `json:"days"`
+}
+
+// MarkUserPaid extends a user's subscription by N days (default 30) and reactivates their account.
+func (h *AdminHandler) MarkUserPaid(w http.ResponseWriter, r *http.Request) {
+	targetID := chi.URLParam(r, "id")
+	var req markPaidRequest
+	_ = decodeJSON(r, &req)
+	days := req.Days
+	if days <= 0 {
+		days = 30
+	}
+	if err := h.Store.MarkUserPaid(r.Context(), targetID, days); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to mark user paid")
+		return
+	}
+	updated, _ := h.Store.GetUserByID(r.Context(), targetID)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+// ListNotifications returns the authenticated user's notifications.
+func (h *AdminHandler) ListNotifications(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	list, err := h.Store.ListNotifications(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load notifications")
+		return
+	}
+	if list == nil {
+		list = []db.NotificationRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notifications": list})
+}
+
+// MarkNotificationRead marks a single notification as read.
+func (h *AdminHandler) MarkNotificationRead(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	id := chi.URLParam(r, "id")
+	_ = h.Store.MarkNotificationRead(r.Context(), id, uid)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "read"})
+}
+
+// MarkAllNotificationsRead marks all notifications for the current user as read.
+func (h *AdminHandler) MarkAllNotificationsRead(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	_ = h.Store.MarkAllNotificationsRead(r.Context(), uid)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "all_read"})
 }

@@ -122,6 +122,9 @@ func main() {
 		r.Use(handlers.RequireAuth(cfg.JWTSecret, store))
 
 		r.Get("/auth/me", authHandler.Me)
+		r.Get("/notifications", adminHandler.ListNotifications)
+		r.Post("/notifications/read-all", adminHandler.MarkAllNotificationsRead)
+		r.Post("/notifications/{id}/read", adminHandler.MarkNotificationRead)
 
 		r.Get("/files", fileHandler.ListFiles)
 		r.Get("/files/photos", fileHandler.ListPhotos)
@@ -177,13 +180,24 @@ func main() {
 			r.Delete("/admin/invites/{code}", adminHandler.RevokeInvite)
 		})
 
-		// Admin-only routes (delete users & issue password reset links)
+		// Admin-only routes (delete users, billing, & issue password reset links)
 		r.Group(func(r chi.Router) {
 			r.Use(handlers.RequireAdmin)
 			r.Delete("/admin/users/{id}", adminHandler.DeleteUser)
 			r.Post("/admin/users/{id}/reset-link", adminHandler.CreateResetLink)
+			r.Post("/admin/users/{id}/mark-paid", adminHandler.MarkUserPaid)
 		})
 	})
+
+	// Background billing grace-period & 7-day auto-suspend ticker
+	go func() {
+		_ = store.ProcessBillingGraceAndSuspensions(context.Background())
+		ticker := time.NewTicker(1 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			_ = store.ProcessBillingGraceAndSuspensions(context.Background())
+		}
+	}()
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,

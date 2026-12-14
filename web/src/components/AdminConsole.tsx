@@ -6,14 +6,17 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  CreditCard,
   HardDrive,
   KeyRound,
   Link2,
   RefreshCw,
   Search,
+  Settings2,
   Trash2,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
 import { apiFetch, formatBytes, User } from "@/lib/api";
 
@@ -42,6 +45,12 @@ interface SystemStats {
   drive_limit_bytes: number;
   drive_used_bytes: number;
   drive_free_bytes: number;
+  available_pool_bytes: number;
+}
+
+function daysSince(iso: string): number {
+  const diff = Date.now() - new Date(iso).getTime();
+  return Math.max(0, Math.floor(diff / 86400000));
 }
 
 export function AdminConsole({
@@ -58,8 +67,6 @@ export function AdminConsole({
   const [inviteQuotaGB, setInviteQuotaGB] = useState("500");
   const [inviteLabel, setInviteLabel] = useState("");
   const [inviteExpiryHours, setInviteExpiryHours] = useState("0");
-  const [editingQuota, setEditingQuota] = useState<Record<string, string>>({});
-  const [editingModPool, setEditingModPool] = useState<Record<string, string>>({});
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [resetCopiedId, setResetCopiedId] = useState<string | null>(null);
   const [userSearch, setUserSearch] = useState("");
@@ -67,6 +74,28 @@ export function AdminConsole({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  // User Details Modal state
+  const [managedUser, setManagedUser] = useState<AdminUser | null>(null);
+  const [modalQuotaGB, setModalQuotaGB] = useState("");
+  const [modalModPoolGB, setModalModPoolGB] = useState("0");
+  const [modalPhone, setModalPhone] = useState("");
+  const [modalNotes, setModalNotes] = useState("");
+  const [modalNextPayment, setModalNextPayment] = useState("");
+  const [modalBillingStatus, setModalBillingStatus] = useState("free");
+  const [savingModal, setSavingModal] = useState(false);
+
+  const openManageModal = (u: AdminUser) => {
+    setManagedUser(u);
+    setModalQuotaGB(String(Math.round(u.storage_quota_bytes / 1073741824)));
+    setModalModPoolGB(String(Math.round((u.mod_pool_limit_bytes ?? 0) / 1073741824)));
+    setModalPhone(u.contact_phone || "");
+    setModalNotes(u.notes || "");
+    setModalNextPayment(
+      u.next_payment_at ? new Date(u.next_payment_at).toISOString().slice(0, 10) : ""
+    );
+    setModalBillingStatus(u.billing_status || "free");
+  };
 
   const loadAll = useCallback(async () => {
     setError(null);
@@ -79,14 +108,9 @@ export function AdminConsole({
       setStats(s);
       setUsers(u.users);
       setInvites(i.invites);
-      const qMap: Record<string, string> = {};
-      const mMap: Record<string, string> = {};
-      for (const usr of u.users) {
-        qMap[usr.id] = String(Math.round(usr.storage_quota_bytes / 1073741824));
-        mMap[usr.id] = String(Math.round((usr.mod_pool_limit_bytes ?? 0) / 1073741824));
-      }
-      setEditingQuota(qMap);
-      setEditingModPool(mMap);
+      setManagedUser((prev) =>
+        prev ? u.users.find((x) => x.id === prev.id) || null : null
+      );
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -119,21 +143,6 @@ export function AdminConsole({
     }
   };
 
-  const handleUpdateModPool = async (userId: string) => {
-    setError(null);
-    const gb = Math.max(0, Number(editingModPool[userId] ?? 0));
-    try {
-      await apiFetch(`/admin/users/${userId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ mod_pool_limit_bytes: gb * 1024 * 1024 * 1024 }),
-      });
-      setNotice(`Moderator invite pool updated to ${gb} GB.`);
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
-
   const handleRevokeInvite = async (code: string) => {
     await apiFetch(`/admin/invites/${encodeURIComponent(code)}`, {
       method: "DELETE",
@@ -148,14 +157,59 @@ export function AdminConsole({
     setTimeout(() => setCopiedCode(null), 1500);
   };
 
-  const handleUpdateQuota = async (userId: string) => {
+  const handleSaveModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!managedUser || !isAdmin) return;
+    setSavingModal(true);
     setError(null);
-    const gb = Number(editingQuota[userId]);
-    if (!gb || gb <= 0) return;
     try {
-      await apiFetch(`/admin/users/${userId}`, {
+      const payload: Record<string, unknown> = {
+        contact_phone: modalPhone.trim(),
+        notes: modalNotes.trim(),
+        billing_status: modalBillingStatus,
+      };
+      const qGB = Number(modalQuotaGB);
+      if (qGB > 0) payload.storage_quota_bytes = qGB * 1024 * 1024 * 1024;
+      if (managedUser.role === "moderator") {
+        payload.mod_pool_limit_bytes = Math.max(0, Number(modalModPoolGB) || 0) * 1024 * 1024 * 1024;
+      }
+      if (modalNextPayment) {
+        payload.next_payment_at = new Date(modalNextPayment + "T00:00:00Z").toISOString();
+      }
+      await apiFetch(`/admin/users/${managedUser.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ storage_quota_bytes: gb * 1024 * 1024 * 1024 }),
+        body: JSON.stringify(payload),
+      });
+      setNotice(`Saved details for ${managedUser.email}.`);
+      setManagedUser(null);
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSavingModal(false);
+    }
+  };
+
+  const handleMarkPaid = async (user: AdminUser) => {
+    setError(null);
+    try {
+      await apiFetch(`/admin/users/${user.id}/mark-paid`, {
+        method: "POST",
+        body: JSON.stringify({ days: 30 }),
+      });
+      setNotice(`Marked ${user.email} paid (+30 days) and active.`);
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleToggleOAuthMigrate = async (user: AdminUser) => {
+    setError(null);
+    try {
+      await apiFetch(`/admin/users/${user.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ can_oauth_migrate: !user.can_oauth_migrate }),
       });
       await loadAll();
     } catch (err) {
@@ -169,19 +223,6 @@ export function AdminConsole({
       await apiFetch(`/admin/users/${userId}`, {
         method: "PATCH",
         body: JSON.stringify({ role }),
-      });
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
-
-  const handleToggleOAuthMigrate = async (user: AdminUser) => {
-    setError(null);
-    try {
-      await apiFetch(`/admin/users/${user.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ can_oauth_migrate: !user.can_oauth_migrate }),
       });
       await loadAll();
     } catch (err) {
@@ -224,6 +265,7 @@ export function AdminConsole({
     if (!confirm(`Permanently delete ${user.email} and their Drive folder?`)) return;
     try {
       await apiFetch(`/admin/users/${user.id}`, { method: "DELETE" });
+      setManagedUser(null);
       await loadAll();
     } catch (err) {
       setError((err as Error).message);
@@ -256,7 +298,7 @@ export function AdminConsole({
         </div>
       )}
 
-      {/* Moderator Invite Pool Banner (shown to logged-in Moderators) */}
+      {/* Moderator Invite Pool Banner */}
       {!isAdmin && (() => {
         const me = users.find((x) => x.id === currentAdminId);
         if (!me) return null;
@@ -270,7 +312,7 @@ export function AdminConsole({
               {formatBytes(limit)} ({formatBytes(rem)} remaining)
             </span>
             <span className="text-slate-400">
-              You can mint unlimited invites within your pool. Existing user quotas are locked after invite.
+              Unlimited invites within pool. Existing user quotas are locked after invite.
             </span>
           </div>
         );
@@ -303,14 +345,14 @@ export function AdminConsole({
 
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
             <div className="flex items-center gap-2 text-xs text-slate-400">
-              <HardDrive className="h-4 w-4 text-indigo-400" /> Real Master Drive
+              <HardDrive className="h-4 w-4 text-indigo-400" /> Available Pool
             </div>
             <p className="mt-2 text-2xl font-bold text-slate-100">
-              {stats.drive_limit_bytes > 0 ? formatBytes(stats.drive_free_bytes) : "N/A"}
+              {stats.drive_limit_bytes > 0 ? formatBytes(stats.available_pool_bytes) : "N/A"}
             </p>
             <p className="text-xs text-slate-500">
               {stats.drive_limit_bytes > 0
-                ? `Free of ${formatBytes(stats.drive_limit_bytes)}`
+                ? `${formatBytes(stats.drive_free_bytes)} free on ${formatBytes(stats.drive_limit_bytes)}`
                 : "Drive quota unavailable"}
             </p>
           </div>
@@ -333,7 +375,7 @@ export function AdminConsole({
         </div>
       )}
 
-      {/* User Management */}
+      {/* Compact User Management Table */}
       <section className="rounded-xl border border-slate-800 bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
           <h2 className="text-sm font-semibold text-slate-100">
@@ -376,11 +418,11 @@ export function AdminConsole({
 
         <div className="divide-y divide-slate-800">
           {filteredUsers.map((u) => {
-            const canEditQuota = isAdmin;
+            const days = daysSince(u.created_at);
             return (
               <div
                 key={u.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm hover:bg-slate-800/30"
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -405,10 +447,30 @@ export function AdminConsole({
                     >
                       {u.is_active ? "Active" : "Suspended"}
                     </span>
+                    {u.billing_status && u.billing_status !== "free" && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                          u.billing_status === "active"
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : u.billing_status === "grace"
+                              ? "bg-amber-500/20 text-amber-300"
+                              : "bg-rose-500/20 text-rose-300"
+                        }`}
+                      >
+                        {u.billing_status === "grace"
+                          ? "Due (Grace)"
+                          : u.billing_status === "suspended_unpaid"
+                            ? "Unpaid"
+                            : "Paid"}
+                      </span>
+                    )}
                   </div>
                   <p className="mt-0.5 text-xs text-slate-400">
-                    Used: {formatBytes(u.storage_used_bytes)} / {formatBytes(u.storage_quota_bytes)} · Joined{" "}
-                    {new Date(u.created_at).toLocaleDateString()}
+                    {formatBytes(u.storage_used_bytes)} / {formatBytes(u.storage_quota_bytes)} · Joined{" "}
+                    {new Date(u.created_at).toLocaleDateString()} ({days}d ago)
+                    {u.invited_by_email && (
+                      <span className="ml-2 text-slate-500">· Invited by {u.invited_by_email}</span>
+                    )}
                     {u.role === "moderator" && (
                       <span className="ml-2 text-sky-300">
                         · Mod Pool: {formatBytes(u.mod_pool_used_bytes ?? 0)} /{" "}
@@ -418,125 +480,26 @@ export function AdminConsole({
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {canEditQuota && (
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={1}
-                        value={editingQuota[u.id] ?? ""}
-                        onChange={(e) =>
-                          setEditingQuota((prev) => ({ ...prev, [u.id]: e.target.value }))
-                        }
-                        className="w-20 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
-                      />
-                      <span className="text-xs text-slate-500">GB</span>
+                {isAdmin && (
+                  <div className="flex items-center gap-2">
+                    {u.billing_status === "grace" || u.billing_status === "suspended_unpaid" ? (
                       <button
                         type="button"
-                        onClick={() => void handleUpdateQuota(u.id)}
-                        className="rounded bg-slate-800 px-2 py-1 text-xs text-slate-200 hover:bg-slate-700"
+                        onClick={() => void handleMarkPaid(u)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
                       >
-                        Save Quota
+                        <CreditCard className="h-3.5 w-3.5" /> Mark Paid
                       </button>
-                    </div>
-                  )}
-
-                  {isAdmin && u.role === "moderator" && (
-                    <div className="flex items-center gap-1">
-                      <span className="text-[11px] text-sky-300">Mod Pool:</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={editingModPool[u.id] ?? "0"}
-                        onChange={(e) =>
-                          setEditingModPool((prev) => ({ ...prev, [u.id]: e.target.value }))
-                        }
-                        className="w-20 rounded border border-sky-500/40 bg-slate-950 px-2 py-1 text-xs text-slate-100"
-                      />
-                      <span className="text-xs text-slate-500">GB</span>
-                      <button
-                        type="button"
-                        onClick={() => void handleUpdateModPool(u.id)}
-                        className="rounded bg-sky-600/30 px-2 py-1 text-xs text-sky-200 hover:bg-sky-600/50"
-                      >
-                        Save Pool
-                      </button>
-                    </div>
-                  )}
-
-                  {isAdmin && u.id !== currentAdminId && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleOAuthMigrate(u)}
-                        title="Allow + Add Gmail OAuth migration (uses 1 of 100 Google OAuth cap slots)"
-                        className={`rounded border px-2 py-1 text-xs font-medium ${
-                          u.can_oauth_migrate
-                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                            : "border-slate-700 text-slate-400 hover:bg-slate-800"
-                        }`}
-                      >
-                        Gmail OAuth: {u.can_oauth_migrate ? "ON" : "OFF"}
-                      </button>
-
-                      <select
-                        value={u.role}
-                        onChange={(e) => void handleRoleChange(u.id, e.target.value)}
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
-                      >
-                        <option value="user">User</option>
-                        <option value="moderator">Moderator</option>
-                        <option value="admin">Admin</option>
-                      </select>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleCreateResetLink(u)}
-                        title="Generate & copy 1-time password reset link"
-                        className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-xs text-sky-300 hover:bg-slate-800"
-                      >
-                        {resetCopiedId === u.id ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 text-emerald-400" /> Copied
-                          </>
-                        ) : (
-                          <>
-                            <KeyRound className="h-3.5 w-3.5" /> Reset PW
-                          </>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleActive(u)}
-                        className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-xs ${
-                          u.is_active
-                            ? "border-slate-700 text-amber-300 hover:bg-slate-800"
-                            : "border-emerald-500/40 text-emerald-300 hover:bg-slate-800"
-                        }`}
-                      >
-                        {u.is_active ? (
-                          <>
-                            <Ban className="h-3.5 w-3.5" /> Suspend
-                          </>
-                        ) : (
-                          <>
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Activate
-                          </>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteUser(u)}
-                        title="Delete user"
-                        className="rounded border border-slate-700 p-1.5 text-rose-400 hover:bg-slate-800"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </>
-                  )}
-                </div>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => openManageModal(u)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      <Settings2 className="h-3.5 w-3.5 text-sky-400" /> Manage
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -631,6 +594,208 @@ export function AdminConsole({
           )}
         </div>
       </section>
+
+      {/* Manage User Details Modal */}
+      {managedUser && isAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <form
+            onSubmit={handleSaveModal}
+            className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-100">{managedUser.email}</h3>
+                <p className="text-xs text-slate-400">
+                  Joined {new Date(managedUser.created_at).toLocaleDateString()} (
+                  {daysSince(managedUser.created_at)} days ago)
+                  {managedUser.invited_by_email ? ` · Invited by ${managedUser.invited_by_email}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManagedUser(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block font-medium text-slate-300">Storage Quota (GB)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={modalQuotaGB}
+                    onChange={(e) => setModalQuotaGB(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                  />
+                </div>
+                {managedUser.role === "moderator" && (
+                  <div>
+                    <label className="block font-medium text-sky-300">
+                      Moderator Invite Pool (GB)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={modalModPoolGB}
+                      onChange={(e) => setModalModPoolGB(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-sky-500/40 bg-slate-950 px-3 py-2 text-slate-100"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block font-medium text-slate-300">Contact Phone / WhatsApp</label>
+                  <input
+                    type="text"
+                    value={modalPhone}
+                    onChange={(e) => setModalPhone(e.target.value)}
+                    placeholder="+8801..."
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300">Next Payment Date</label>
+                  <input
+                    type="date"
+                    value={modalNextPayment}
+                    onChange={(e) => setModalNextPayment(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block font-medium text-slate-300">Billing Status</label>
+                  <select
+                    value={modalBillingStatus}
+                    onChange={(e) => setModalBillingStatus(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                  >
+                    <option value="free">Free</option>
+                    <option value="active">Paid (Active)</option>
+                    <option value="grace">Overdue (7-Day Grace)</option>
+                    <option value="suspended_unpaid">Suspended (Unpaid)</option>
+                  </select>
+                </div>
+                <div className="flex items-end">
+                  <button
+                    type="button"
+                    onClick={() => void handleMarkPaid(managedUser)}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 font-semibold text-white hover:bg-emerald-500"
+                  >
+                    <CreditCard className="h-3.5 w-3.5" /> Mark Paid (+30 Days)
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-300">Admin Notes</label>
+                <textarea
+                  rows={2}
+                  value={modalNotes}
+                  onChange={(e) => setModalNotes(e.target.value)}
+                  placeholder="bKash number, plan notes, etc."
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                />
+              </div>
+
+              {managedUser.id !== currentAdminId && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3">
+                  <select
+                    value={managedUser.role}
+                    onChange={(e) => void handleRoleChange(managedUser.id, e.target.value)}
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
+                  >
+                    <option value="user">Role: User</option>
+                    <option value="moderator">Role: Moderator</option>
+                    <option value="admin">Role: Admin</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleOAuthMigrate(managedUser)}
+                    className={`rounded-lg border px-2.5 py-1.5 font-medium ${
+                      managedUser.can_oauth_migrate
+                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                        : "border-slate-700 text-slate-400 hover:bg-slate-800"
+                    }`}
+                  >
+                    Gmail OAuth: {managedUser.can_oauth_migrate ? "ON" : "OFF"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateResetLink(managedUser)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-sky-300 hover:bg-slate-800"
+                  >
+                    {resetCopiedId === managedUser.id ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" /> Copied
+                      </>
+                    ) : (
+                      <>
+                        <KeyRound className="h-3.5 w-3.5" /> Reset PW Link
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleActive(managedUser)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 ${
+                      managedUser.is_active
+                        ? "border-slate-700 text-amber-300 hover:bg-slate-800"
+                        : "border-emerald-500/40 text-emerald-300 hover:bg-slate-800"
+                    }`}
+                  >
+                    {managedUser.is_active ? (
+                      <>
+                        <Ban className="h-3.5 w-3.5" /> Suspend
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Activate
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteUser(managedUser)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-rose-300 hover:bg-rose-500/20"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setManagedUser(null)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingModal}
+                className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                {savingModal ? "Saving..." : "Save Changes"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
