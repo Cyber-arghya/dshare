@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   Star,
   Trash2,
+  Wallet,
   X,
 } from "lucide-react";
 import {
@@ -26,8 +27,7 @@ import {
 } from "@/lib/api";
 import { AdminConsole } from "@/components/AdminConsole";
 import { AlbumsPanel } from "@/components/AlbumsPanel";
-import { BillingModal } from "@/components/BillingModal";
-import { BillingPanel } from "@/components/BillingPanel";
+import { BillingPanel, type BillingSubTab } from "@/components/BillingPanel";
 import { BinPanel } from "@/components/BinPanel";
 import { Crumb, FileManager } from "@/components/FileManager";
 import { MigrationPanel } from "@/components/MigrationPanel";
@@ -91,7 +91,7 @@ export default function HomePage() {
   const [files, setFiles] = useState<FileItem[]>([]);
   const [crumbs, setCrumbs] = useState<Crumb[]>([{ id: null, name: "My Vault" }]);
   const [shareTarget, setShareTarget] = useState<FileItem | null>(null);
-  const [showBilling, setShowBilling] = useState(false);
+  const [billingSubTab, setBillingSubTab] = useState<BillingSubTab>("subscription");
   const [showForgot, setShowForgot] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotMsg, setForgotMsg] = useState<string | null>(null);
@@ -568,22 +568,22 @@ export default function HomePage() {
               >
                 <Trash2 className="h-3.5 w-3.5" /> Bin
               </button>
-              <button
-                type="button"
-                onClick={() => switchTab("payments")}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
-                  activeTab === "payments"
-                    ? "bg-emerald-600 text-white"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <CreditCard className="h-3.5 w-3.5" /> Payments
-                {(user.wallet_balance_bdt ?? 0) > 0 && (
-                  <span className="rounded bg-slate-950/60 px-1 text-[10px] text-emerald-200">
-                    ৳{user.wallet_balance_bdt}
-                  </span>
-                )}
-              </button>
+              {user.role !== "admin" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBillingSubTab("subscription");
+                    switchTab("payments");
+                  }}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
+                    activeTab === "payments"
+                      ? "bg-emerald-600 text-white"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <CreditCard className="h-3.5 w-3.5" /> Subscription
+                </button>
+              )}
               {(user.role === "admin" || user.role === "moderator") && (
                 <button
                   type="button"
@@ -605,15 +605,20 @@ export default function HomePage() {
               onActionDone={() => void refreshProfile()}
             />
 
-            <button
-              type="button"
-              onClick={() => setShowBilling(true)}
-              title="Billing & bKash Renewal"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
-            >
-              <CreditCard className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Billing</span>
-            </button>
+            {user.role !== "admin" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBillingSubTab("add_balance");
+                  switchTab("payments");
+                }}
+                title="Click to Add Balance via bKash"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
+              >
+                <Wallet className="h-3.5 w-3.5" />
+                <span>৳{user.wallet_balance_bdt ?? 0}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -662,36 +667,42 @@ export default function HomePage() {
             </span>
             <button
               type="button"
-              onClick={() => setShowBilling(true)}
+              onClick={() => {
+                setBillingSubTab("subscription");
+                switchTab("payments");
+              }}
               className="rounded-lg bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-500"
             >
-              Pay via bKash
+              Renew Plan
             </button>
           </div>
         )}
 
-      {user.billing_status === "suspended_unpaid" && user.role !== "admin" ? (
+      {user.billing_status === "suspended_unpaid" && user.role !== "admin" && activeTab !== "payments" ? (
         <section className="mx-auto my-8 max-w-lg rounded-2xl border border-rose-500/40 bg-slate-900 p-6 text-center shadow-xl">
           <CreditCard className="mx-auto h-10 w-10 text-rose-400" />
           <h2 className="mt-3 text-lg font-bold text-slate-100">
             Account Suspended (Unpaid Bill)
           </h2>
           <p className="mt-2 text-xs text-slate-300">
-            Your 30-day cycle has ended. Complete your bKash payment to automatically reactivate
-            your vault and restore access to all files.
+            Your 30-day cycle has ended. Add balance via bKash and activate a subscription plan to
+            automatically reactivate your vault.
           </p>
           <button
             type="button"
-            onClick={() => setShowBilling(true)}
+            onClick={() => {
+              setBillingSubTab("add_balance");
+              switchTab("payments");
+            }}
             className="mt-4 inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-500"
           >
-            <CreditCard className="h-4 w-4" /> Pay via bKash to Reactivate
+            <CreditCard className="h-4 w-4" /> Add Balance &amp; Reactivate
           </button>
         </section>
-      ) : activeTab === "payments" ? (
+      ) : activeTab === "payments" && user.role !== "admin" ? (
         <BillingPanel
           user={user}
-          onOpenPayModal={() => setShowBilling(true)}
+          initialSubTab={billingSubTab}
           onUpdated={() => void refreshProfile()}
         />
       ) : (user.role === "admin" || user.role === "moderator") && activeTab === "admin" ? (
@@ -768,13 +779,6 @@ export default function HomePage() {
       )}
 
       <ShareDialog file={shareTarget} onClose={() => setShareTarget(null)} />
-      {showBilling && (
-        <BillingModal
-          user={user}
-          onClose={() => setShowBilling(false)}
-          onUpdated={() => void refreshProfile()}
-        />
-      )}
       {showChangePW && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
           <form

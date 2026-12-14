@@ -19,6 +19,8 @@ import {
   X,
 } from "lucide-react";
 import { API_BASE, apiFetch, ensureApiBase, formatBytes, getToken, User } from "@/lib/api";
+import { AdminCouponsPanel } from "@/components/AdminCouponsPanel";
+import { AdminFinancePanel } from "@/components/AdminFinancePanel";
 
 interface BillingPlan {
   label: string;
@@ -88,6 +90,7 @@ export function AdminConsole({
   currentRole?: "admin" | "moderator" | "user";
 }) {
   const isAdmin = currentRole === "admin";
+  const [adminSubTab, setAdminSubTab] = useState<"users" | "finance" | "settings">("users");
   const [stats, setStats] = useState<SystemStats | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [invites, setInvites] = useState<InviteItem[]>([]);
@@ -473,6 +476,50 @@ export function AdminConsole({
         </div>
       )}
 
+      {/* Admin Sub-Tabs (Users & Invites | Finance & Monitoring | Coupons & bKash) */}
+      {isAdmin && (
+        <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-slate-900 p-1 text-xs">
+          <button
+            type="button"
+            onClick={() => setAdminSubTab("users")}
+            className={`rounded-lg py-2 font-semibold transition ${
+              adminSubTab === "users"
+                ? "bg-amber-600 text-white"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Users &amp; Invites
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminSubTab("finance")}
+            className={`rounded-lg py-2 font-semibold transition ${
+              adminSubTab === "finance"
+                ? "bg-emerald-600 text-white"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Finance{pendingPayments.length > 0 ? ` (${pendingPayments.length})` : ""}
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminSubTab("settings")}
+            className={`rounded-lg py-2 font-semibold transition ${
+              adminSubTab === "settings"
+                ? "bg-pink-600 text-white"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Coupons &amp; bKash
+          </button>
+        </div>
+      )}
+
+      {isAdmin && adminSubTab === "finance" ? (
+        <AdminFinancePanel onChanged={() => void loadAll()} />
+      ) : !isAdmin || adminSubTab === "users" ? (
+        <>
+
       {/* Moderator Invite Pool Banner */}
       {!isAdmin && (() => {
         const me = users.find((x) => x.id === currentAdminId);
@@ -643,6 +690,22 @@ export function AdminConsole({
                   <p className="mt-0.5 text-xs text-slate-400">
                     {formatBytes(u.storage_used_bytes)} / {formatBytes(u.storage_quota_bytes)} · Joined{" "}
                     {new Date(u.created_at).toLocaleDateString()} ({days}d ago)
+                    {u.next_payment_at && (
+                      <span className="ml-2 text-emerald-300">
+                        · Valid until {new Date(u.next_payment_at).toLocaleDateString()} (
+                        {Math.max(
+                          0,
+                          Math.ceil((new Date(u.next_payment_at).getTime() - Date.now()) / 86400000)
+                        )}
+                        d left)
+                      </span>
+                    )}
+                    {((u.wallet_balance_bdt ?? 0) > 0 || (u.lifetime_paid_bdt ?? 0) > 0) && (
+                      <span className="ml-2 text-sky-300">
+                        · Wallet: ৳{u.wallet_balance_bdt ?? 0} · Lifetime: ৳
+                        {u.lifetime_paid_bdt ?? 0}
+                      </span>
+                    )}
                     {u.invited_by_email && (
                       <span className="ml-2 text-slate-500">· Invited by {u.invited_by_email}</span>
                     )}
@@ -796,8 +859,8 @@ export function AdminConsole({
         </div>
       </section>
 
-      {/* Pending bKash Approvals (Admin only) */}
-      {isAdmin && (
+      {/* Pending bKash Approvals (Admin only — shown in Users tab only when pending > 0) */}
+      {isAdmin && pendingPayments.length > 0 && (
         <section className="rounded-xl border border-slate-800 bg-slate-900">
           <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
             <div className="flex items-center gap-2">
@@ -918,8 +981,14 @@ export function AdminConsole({
         </div>
       )}
 
-      {/* bKash Personal & Termux SMS Auto-Verifier Settings (Admin only) */}
-      {isAdmin && (
+      {/* Close Users & Invites branch */}
+      </>
+      ) : null}
+
+      {/* Coupons & bKash Personal & Termux SMS Auto-Verifier Settings */}
+      {isAdmin && adminSubTab === "settings" && (
+        <div className="space-y-5">
+          <AdminCouponsPanel />
         <section className="rounded-xl border border-slate-800 bg-slate-900">
           <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
             <div className="flex items-center gap-2">
@@ -1017,6 +1086,7 @@ export function AdminConsole({
             </div>
           </form>
         </section>
+        </div>
       )}
 
       {/* Manage User Details Modal */}

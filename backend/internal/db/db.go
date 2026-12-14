@@ -38,6 +38,7 @@ type User struct {
 	NextPaymentAt     *time.Time `json:"next_payment_at,omitempty"`
 	BillingStatus     string     `json:"billing_status"`
 	WalletBalanceBDT  int        `json:"wallet_balance_bdt"`
+	LifetimePaidBDT   int        `json:"lifetime_paid_bdt"`
 	CreatedAt         time.Time  `json:"created_at"`
 }
 
@@ -63,6 +64,9 @@ type PaymentRecord struct {
 	SentAmountBDT     int        `json:"sent_amount_bdt"`
 	WalletCreditedBDT int        `json:"wallet_credited_bdt"`
 	Method            string     `json:"method"`
+	PaymentType       string     `json:"payment_type"`
+	CouponCode        *string    `json:"coupon_code,omitempty"`
+	DiscountBDT       int        `json:"discount_bdt"`
 	TrxID            *string    `json:"trx_id,omitempty"`
 	SenderPhone      *string    `json:"sender_phone,omitempty"`
 	PaymentTime      *string    `json:"payment_time,omitempty"`
@@ -79,6 +83,40 @@ type PendingPaymentRecord struct {
 	SMSAmountBDT *int    `json:"sms_amount_bdt,omitempty"`
 	SMSSender    *string `json:"sms_sender,omitempty"`
 	SMSTime      *string `json:"sms_time,omitempty"`
+}
+
+// CouponRecord represents a discount coupon configurable by Admin.
+type CouponRecord struct {
+	ID            string     `json:"id"`
+	Code          string     `json:"code"`
+	DiscountType  string     `json:"discount_type"`
+	DiscountValue int        `json:"discount_value"`
+	MaxUses       int        `json:"max_uses"`
+	UsedCount     int        `json:"used_count"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	IsActive      bool       `json:"is_active"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
+// LeaderboardEntry ranks users by lifetime paid BDT.
+type LeaderboardEntry struct {
+	UserID           string     `json:"user_id"`
+	Email            string     `json:"email"`
+	LifetimePaidBDT  int        `json:"lifetime_paid_bdt"`
+	WalletBalanceBDT int        `json:"wallet_balance_bdt"`
+	BillingStatus    string     `json:"billing_status"`
+	NextPaymentAt    *time.Time `json:"next_payment_at,omitempty"`
+}
+
+// FinanceSummary provides Admin full revenue, wallet, status counts, leaderboard, and ledger.
+type FinanceSummary struct {
+	TotalLifetimeRevenueBDT int                    `json:"total_lifetime_revenue_bdt"`
+	TotalWalletBalanceBDT   int                    `json:"total_wallet_balance_bdt"`
+	PendingCount            int                    `json:"pending_count"`
+	ApprovedCount           int                    `json:"approved_count"`
+	RejectedCount           int                    `json:"rejected_count"`
+	Leaderboard             []LeaderboardEntry     `json:"leaderboard"`
+	Ledger                  []PendingPaymentRecord `json:"ledger"`
 }
 
 func normalizeBDPhone(p string) string {
@@ -263,6 +301,13 @@ type Store interface {
 	ApprovePayment(ctx context.Context, paymentID string) (string, error)
 	RejectPayment(ctx context.Context, paymentID string) error
 	PayWithWallet(ctx context.Context, userID string, days, amountBDT int) (*PaymentRecord, error)
+	SubscribeWithWallet(ctx context.Context, userID string, days, baseAmountBDT int, couponCode string) (*PaymentRecord, error)
+	PreviewCoupon(ctx context.Context, code string, baseAmountBDT int) (*CouponRecord, int, int, error)
+	CreateCoupon(ctx context.Context, code, discountType string, discountValue, maxUses int, expiresAt *time.Time) (*CouponRecord, error)
+	ListCoupons(ctx context.Context) ([]CouponRecord, error)
+	ToggleCoupon(ctx context.Context, id string) error
+	DeleteCoupon(ctx context.Context, id string) error
+	GetAdminFinanceSummary(ctx context.Context, statusFilter string) (*FinanceSummary, error)
 	DeleteUser(ctx context.Context, userID string) (string, error)
 	GetSystemStats(ctx context.Context) (*SystemStats, error)
 	ListFiles(ctx context.Context, userID string, parentFolderID *string) ([]FileRecord, error)
@@ -374,9 +419,9 @@ func (s *PgStore) CreateAdminUser(ctx context.Context, email, passwordHash, driv
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO users (email, password_hash, role, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes)
 		 VALUES ($1, $2, 'admin', TRUE, $3, $4)
-		 RETURNING id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, created_at`,
+		 RETURNING id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, lifetime_paid_bdt, created_at`,
 		email, passwordHash, driveRootFolderID, quotaBytes,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -441,9 +486,9 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 	err = tx.QueryRow(ctx,
 		`INSERT INTO users (email, password_hash, role, drive_root_folder_id, storage_quota_bytes, invited_by, billing_status, next_payment_at)
 		 VALUES ($1, $2, 'user', $3, $4, $5, 'active', TIMEZONE('utc', NOW()) + INTERVAL '30 days')
-		 RETURNING id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, created_at`,
+		 RETURNING id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, lifetime_paid_bdt, created_at`,
 		email, passwordHash, driveRootFolderID, quotaBytes, createdBy,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -465,10 +510,10 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 func (s *PgStore) GetUserByEmail(ctx context.Context, email string) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, created_at
+		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, lifetime_paid_bdt, created_at
 		 FROM users WHERE email = $1`,
 		email,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -481,10 +526,10 @@ func (s *PgStore) GetUserByEmail(ctx context.Context, email string) (*User, erro
 func (s *PgStore) GetUserByID(ctx context.Context, userID string) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, created_at
+		`SELECT id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, lifetime_paid_bdt, created_at
 		 FROM users WHERE id = $1`,
 		userID,
-	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -516,7 +561,7 @@ func (s *PgStore) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT u.id, u.email, u.password_hash, u.role, u.is_active, u.can_oauth_migrate, u.drive_root_folder_id,
 		        u.storage_quota_bytes, u.storage_used_bytes, u.mod_pool_limit_bytes, u.mod_pool_used_bytes,
-		        u.invited_by, inv.email, u.contact_phone, u.notes, u.next_payment_at, u.billing_status, u.wallet_balance_bdt, u.created_at
+		        u.invited_by, inv.email, u.contact_phone, u.notes, u.next_payment_at, u.billing_status, u.wallet_balance_bdt, u.lifetime_paid_bdt, u.created_at
 		 FROM users u
 		 LEFT JOIN users inv ON inv.id = u.invited_by
 		 ORDER BY u.created_at ASC`,
@@ -532,7 +577,7 @@ func (s *PgStore) ListUsers(ctx context.Context) ([]User, error) {
 		if err := rows.Scan(
 			&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID,
 			&u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes,
-			&u.InvitedBy, &u.InvitedByEmail, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.CreatedAt,
+			&u.InvitedBy, &u.InvitedByEmail, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1591,6 +1636,11 @@ func (s *PgStore) SubmitBkashPayment(ctx context.Context, userID string, days, p
 		}
 	}
 
+	payType := "subscription"
+	if days == 0 {
+		payType = "wallet_topup"
+	}
+
 	var sp, pt, pf *string
 	if normSender != "" {
 		sp = &normSender
@@ -1602,11 +1652,11 @@ func (s *PgStore) SubmitBkashPayment(ctx context.Context, userID string, days, p
 		pf = &proofDriveFileID
 	}
 	err = tx.QueryRow(ctx,
-		`INSERT INTO payments (user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at)
-		 VALUES ($1, $2, $3, $4, $5, 'bkash', $6, $7, $8, $9, $10, $11)
-		 RETURNING id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at, created_at`,
-		userID, days, planAmountBDT, sentAmountBDT, excess, trxID, sp, pt, pf, status, verifiedAt,
-	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
+		`INSERT INTO payments (user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at)
+		 VALUES ($1, $2, $3, $4, $5, 'bkash', $6, $7, $8, $9, $10, $11, $12)
+		 RETURNING id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at, created_at`,
+		userID, days, planAmountBDT, sentAmountBDT, excess, payType, trxID, sp, pt, pf, status, verifiedAt,
+	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1619,12 +1669,13 @@ func (s *PgStore) SubmitBkashPayment(ctx context.Context, userID string, days, p
 				 SET billing_status = 'active',
 				     is_active = TRUE,
 				     wallet_balance_bdt = wallet_balance_bdt + $3,
+				     lifetime_paid_bdt = lifetime_paid_bdt + $4,
 				     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
 				 WHERE id = $2`,
-				fmt.Sprintf("%d", days), userID, excess,
+				fmt.Sprintf("%d", days), userID, excess, smsAmount,
 			)
-		} else if excess > 0 {
-			_, _ = tx.Exec(ctx, `UPDATE users SET wallet_balance_bdt = wallet_balance_bdt + $2 WHERE id = $1`, userID, excess)
+		} else {
+			_, _ = tx.Exec(ctx, `UPDATE users SET wallet_balance_bdt = wallet_balance_bdt + $2, lifetime_paid_bdt = lifetime_paid_bdt + $3 WHERE id = $1`, userID, excess, smsAmount)
 		}
 	}
 
@@ -1680,12 +1731,13 @@ func (s *PgStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT in
 				 SET billing_status = 'active',
 				     is_active = TRUE,
 				     wallet_balance_bdt = wallet_balance_bdt + $3,
+				     lifetime_paid_bdt = lifetime_paid_bdt + $4,
 				     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
 				 WHERE id = $2`,
-				fmt.Sprintf("%d", days), userID, excess,
+				fmt.Sprintf("%d", days), userID, excess, amountBDT,
 			)
-		} else if excess > 0 {
-			_, _ = tx.Exec(ctx, `UPDATE users SET wallet_balance_bdt = wallet_balance_bdt + $2 WHERE id = $1`, userID, excess)
+		} else {
+			_, _ = tx.Exec(ctx, `UPDATE users SET wallet_balance_bdt = wallet_balance_bdt + $2, lifetime_paid_bdt = lifetime_paid_bdt + $3 WHERE id = $1`, userID, excess, amountBDT)
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return "", err
@@ -1701,8 +1753,8 @@ func (s *PgStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT in
 
 func (s *PgStore) ListUserPayments(ctx context.Context, userID string) ([]PaymentRecord, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at, created_at
-		 FROM payments WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30`,
+		`SELECT id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at, created_at
+		 FROM payments WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50`,
 		userID,
 	)
 	if err != nil {
@@ -1713,7 +1765,7 @@ func (s *PgStore) ListUserPayments(ctx context.Context, userID string) ([]Paymen
 	var list []PaymentRecord
 	for rows.Next() {
 		var p PaymentRecord
-		if err := rows.Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		list = append(list, p)
@@ -1723,7 +1775,7 @@ func (s *PgStore) ListUserPayments(ctx context.Context, userID string) ([]Paymen
 
 func (s *PgStore) ListPendingPayments(ctx context.Context) ([]PendingPaymentRecord, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT p.id, p.user_id, p.days_added, p.amount_bdt, p.sent_amount_bdt, p.wallet_credited_bdt, p.method, p.trx_id, p.sender_phone, p.payment_time, p.proof_drive_file_id, p.status, p.verified_at, p.created_at,
+		`SELECT p.id, p.user_id, p.days_added, p.amount_bdt, p.sent_amount_bdt, p.wallet_credited_bdt, p.method, p.payment_type, p.coupon_code, p.discount_bdt, p.trx_id, p.sender_phone, p.payment_time, p.proof_drive_file_id, p.status, p.verified_at, p.created_at,
 		        u.email, sms.amount_bdt, sms.sender_phone, sms.sms_time
 		 FROM payments p
 		 JOIN users u ON u.id = p.user_id
@@ -1740,7 +1792,7 @@ func (s *PgStore) ListPendingPayments(ctx context.Context) ([]PendingPaymentReco
 	for rows.Next() {
 		var item PendingPaymentRecord
 		if err := rows.Scan(
-			&item.ID, &item.UserID, &item.DaysAdded, &item.AmountBDT, &item.SentAmountBDT, &item.WalletCreditedBDT, &item.Method, &item.TrxID,
+			&item.ID, &item.UserID, &item.DaysAdded, &item.AmountBDT, &item.SentAmountBDT, &item.WalletCreditedBDT, &item.Method, &item.PaymentType, &item.CouponCode, &item.DiscountBDT, &item.TrxID,
 			&item.SenderPhone, &item.PaymentTime, &item.ProofDriveFileID, &item.Status, &item.VerifiedAt, &item.CreatedAt,
 			&item.UserEmail, &item.SMSAmountBDT, &item.SMSSender, &item.SMSTime,
 		); err != nil {
@@ -1754,10 +1806,10 @@ func (s *PgStore) ListPendingPayments(ctx context.Context) ([]PendingPaymentReco
 func (s *PgStore) GetPaymentByID(ctx context.Context, paymentID string) (*PaymentRecord, error) {
 	var p PaymentRecord
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at, created_at
+		`SELECT id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at, created_at
 		 FROM payments WHERE id = $1`,
 		paymentID,
-	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
+	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1804,20 +1856,25 @@ func (s *PgStore) ApprovePayment(ctx context.Context, paymentID string) (string,
 	if excess > 0 {
 		_, _ = tx.Exec(ctx, `UPDATE payments SET wallet_credited_bdt = $2 WHERE id = $1`, paymentID, excess)
 	}
+	paidAmt := sentAmount
+	if paidAmt <= 0 {
+		paidAmt = reqAmount
+	}
 	if days > 0 {
 		if _, err := tx.Exec(ctx,
 			`UPDATE users
 			 SET billing_status = 'active',
 			     is_active = TRUE,
 			     wallet_balance_bdt = wallet_balance_bdt + $3,
+			     lifetime_paid_bdt = lifetime_paid_bdt + $4,
 			     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
 			 WHERE id = $2`,
-			fmt.Sprintf("%d", days), userID, excess,
+			fmt.Sprintf("%d", days), userID, excess, paidAmt,
 		); err != nil {
 			return "", err
 		}
-	} else if excess > 0 {
-		if _, err := tx.Exec(ctx, `UPDATE users SET wallet_balance_bdt = wallet_balance_bdt + $2 WHERE id = $1`, userID, excess); err != nil {
+	} else {
+		if _, err := tx.Exec(ctx, `UPDATE users SET wallet_balance_bdt = wallet_balance_bdt + $2, lifetime_paid_bdt = lifetime_paid_bdt + $3 WHERE id = $1`, userID, excess, paidAmt); err != nil {
 			return "", err
 		}
 	}
@@ -1864,13 +1921,248 @@ func (s *PgStore) PayWithWallet(ctx context.Context, userID string, days, amount
 	var p PaymentRecord
 	now := time.Now().UTC()
 	err = tx.QueryRow(ctx,
-		`INSERT INTO payments (user_id, days_added, amount_bdt, wallet_credited_bdt, method, trx_id, status, verified_at)
-		 VALUES ($1, $2, $3, 0, 'wallet', 'WALLET-' || UPPER(SUBSTRING(gen_random_uuid()::text, 1, 8)), 'verified', $4)
-		 RETURNING id, user_id, days_added, amount_bdt, wallet_credited_bdt, method, trx_id, sender_phone, proof_drive_file_id, status, verified_at, created_at`,
+		`INSERT INTO payments (user_id, days_added, amount_bdt, wallet_credited_bdt, method, payment_type, trx_id, status, verified_at)
+		 VALUES ($1, $2, $3, 0, 'wallet', 'subscription', 'WALLET-' || UPPER(SUBSTRING(gen_random_uuid()::text, 1, 8)), 'verified', $4)
+		 RETURNING id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at, created_at`,
 		userID, days, amountBDT, &now,
-	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.WalletCreditedBDT, &p.Method, &p.TrxID, &p.SenderPhone, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
+	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
 	return &p, tx.Commit(ctx)
+}
+
+func computeCouponDiscount(c *CouponRecord, baseAmountBDT int) (int, int) {
+	if c == nil || baseAmountBDT <= 0 {
+		return 0, baseAmountBDT
+	}
+	var disc int
+	if c.DiscountType == "percent" {
+		disc = (baseAmountBDT * c.DiscountValue) / 100
+	} else {
+		disc = c.DiscountValue
+	}
+	if disc > baseAmountBDT {
+		disc = baseAmountBDT
+	}
+	if disc < 0 {
+		disc = 0
+	}
+	return disc, baseAmountBDT - disc
+}
+
+func (s *PgStore) PreviewCoupon(ctx context.Context, code string, baseAmountBDT int) (*CouponRecord, int, int, error) {
+	norm := strings.ToUpper(strings.TrimSpace(code))
+	if norm == "" {
+		return nil, 0, baseAmountBDT, fmt.Errorf("coupon code is required")
+	}
+	var c CouponRecord
+	err := s.pool.QueryRow(ctx,
+		`SELECT id, code, discount_type, discount_value, max_uses, used_count, expires_at, is_active, created_at
+		 FROM coupons WHERE code = $1`,
+		norm,
+	).Scan(&c.ID, &c.Code, &c.DiscountType, &c.DiscountValue, &c.MaxUses, &c.UsedCount, &c.ExpiresAt, &c.IsActive, &c.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, baseAmountBDT, fmt.Errorf("invalid coupon code")
+	}
+	if err != nil {
+		return nil, 0, baseAmountBDT, err
+	}
+	if !c.IsActive {
+		return nil, 0, baseAmountBDT, fmt.Errorf("coupon is inactive")
+	}
+	if c.UsedCount >= c.MaxUses {
+		return nil, 0, baseAmountBDT, fmt.Errorf("coupon usage limit reached")
+	}
+	if c.ExpiresAt != nil && time.Now().UTC().After(*c.ExpiresAt) {
+		return nil, 0, baseAmountBDT, fmt.Errorf("coupon has expired")
+	}
+	disc, finalAmt := computeCouponDiscount(&c, baseAmountBDT)
+	return &c, disc, finalAmt, nil
+}
+
+func (s *PgStore) SubscribeWithWallet(ctx context.Context, userID string, days, baseAmountBDT int, couponCode string) (*PaymentRecord, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	var disc int
+	finalAmt := baseAmountBDT
+	var cpPtr *string
+
+	normCode := strings.ToUpper(strings.TrimSpace(couponCode))
+	if normCode != "" {
+		var c CouponRecord
+		err := tx.QueryRow(ctx,
+			`SELECT id, code, discount_type, discount_value, max_uses, used_count, expires_at, is_active
+			 FROM coupons WHERE code = $1 FOR UPDATE`,
+			normCode,
+		).Scan(&c.ID, &c.Code, &c.DiscountType, &c.DiscountValue, &c.MaxUses, &c.UsedCount, &c.ExpiresAt, &c.IsActive)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("invalid coupon code")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !c.IsActive || c.UsedCount >= c.MaxUses || (c.ExpiresAt != nil && time.Now().UTC().After(*c.ExpiresAt)) {
+			return nil, fmt.Errorf("coupon is expired or no longer valid")
+		}
+		disc, finalAmt = computeCouponDiscount(&c, baseAmountBDT)
+		cpPtr = &c.Code
+		if _, err := tx.Exec(ctx, `UPDATE coupons SET used_count = used_count + 1 WHERE id = $1`, c.ID); err != nil {
+			return nil, err
+		}
+	}
+
+	tag, err := tx.Exec(ctx,
+		`UPDATE users
+		 SET wallet_balance_bdt = wallet_balance_bdt - $2,
+		     billing_status = 'active',
+		     is_active = TRUE,
+		     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($3 || ' days')::INTERVAL
+		 WHERE id = $1 AND wallet_balance_bdt >= $2`,
+		userID, finalAmt, fmt.Sprintf("%d", days),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, fmt.Errorf("insufficient wallet balance (need %d BDT)", finalAmt)
+	}
+
+	var p PaymentRecord
+	now := time.Now().UTC()
+	err = tx.QueryRow(ctx,
+		`INSERT INTO payments (user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, status, verified_at)
+		 VALUES ($1, $2, $3, $3, 0, 'wallet', 'subscription', $4, $5, 'SUB-' || UPPER(SUBSTRING(gen_random_uuid()::text, 1, 8)), 'verified', $6)
+		 RETURNING id, user_id, days_added, amount_bdt, sent_amount_bdt, wallet_credited_bdt, method, payment_type, coupon_code, discount_bdt, trx_id, sender_phone, payment_time, proof_drive_file_id, status, verified_at, created_at`,
+		userID, days, finalAmt, cpPtr, disc, &now,
+	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.SentAmountBDT, &p.WalletCreditedBDT, &p.Method, &p.PaymentType, &p.CouponCode, &p.DiscountBDT, &p.TrxID, &p.SenderPhone, &p.PaymentTime, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &p, tx.Commit(ctx)
+}
+
+func (s *PgStore) CreateCoupon(ctx context.Context, code, discountType string, discountValue, maxUses int, expiresAt *time.Time) (*CouponRecord, error) {
+	var c CouponRecord
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO coupons (code, discount_type, discount_value, max_uses, expires_at)
+		 VALUES ($1, $2, $3, $4, $5)
+		 RETURNING id, code, discount_type, discount_value, max_uses, used_count, expires_at, is_active, created_at`,
+		strings.ToUpper(strings.TrimSpace(code)), discountType, discountValue, maxUses, expiresAt,
+	).Scan(&c.ID, &c.Code, &c.DiscountType, &c.DiscountValue, &c.MaxUses, &c.UsedCount, &c.ExpiresAt, &c.IsActive, &c.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (s *PgStore) ListCoupons(ctx context.Context) ([]CouponRecord, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, code, discount_type, discount_value, max_uses, used_count, expires_at, is_active, created_at
+		 FROM coupons ORDER BY created_at DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []CouponRecord
+	for rows.Next() {
+		var c CouponRecord
+		if err := rows.Scan(&c.ID, &c.Code, &c.DiscountType, &c.DiscountValue, &c.MaxUses, &c.UsedCount, &c.ExpiresAt, &c.IsActive, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, c)
+	}
+	return list, rows.Err()
+}
+
+func (s *PgStore) ToggleCoupon(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE coupons SET is_active = NOT is_active WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) DeleteCoupon(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM coupons WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) GetAdminFinanceSummary(ctx context.Context, statusFilter string) (*FinanceSummary, error) {
+	var sum FinanceSummary
+	_ = s.pool.QueryRow(ctx,
+		`SELECT COALESCE(SUM(lifetime_paid_bdt), 0), COALESCE(SUM(wallet_balance_bdt), 0) FROM users`,
+	).Scan(&sum.TotalLifetimeRevenueBDT, &sum.TotalWalletBalanceBDT)
+
+	_ = s.pool.QueryRow(ctx,
+		`SELECT
+		   COUNT(*) FILTER (WHERE status = 'pending'),
+		   COUNT(*) FILTER (WHERE status = 'verified'),
+		   COUNT(*) FILTER (WHERE status = 'rejected')
+		 FROM payments`,
+	).Scan(&sum.PendingCount, &sum.ApprovedCount, &sum.RejectedCount)
+
+	lbRows, err := s.pool.Query(ctx,
+		`SELECT id, email, lifetime_paid_bdt, wallet_balance_bdt, billing_status, next_payment_at
+		 FROM users
+		 WHERE role <> 'admin' AND (lifetime_paid_bdt > 0 OR wallet_balance_bdt > 0 OR billing_status = 'active')
+		 ORDER BY lifetime_paid_bdt DESC, wallet_balance_bdt DESC
+		 LIMIT 20`,
+	)
+	if err == nil {
+		defer lbRows.Close()
+		for lbRows.Next() {
+			var le LeaderboardEntry
+			if lbRows.Scan(&le.UserID, &le.Email, &le.LifetimePaidBDT, &le.WalletBalanceBDT, &le.BillingStatus, &le.NextPaymentAt) == nil {
+				sum.Leaderboard = append(sum.Leaderboard, le)
+			}
+		}
+	}
+
+	whereClause := ""
+	var args []any
+	if statusFilter == "pending" || statusFilter == "verified" || statusFilter == "rejected" {
+		whereClause = "WHERE p.status = $1"
+		args = append(args, statusFilter)
+	}
+	q := fmt.Sprintf(
+		`SELECT p.id, p.user_id, p.days_added, p.amount_bdt, p.sent_amount_bdt, p.wallet_credited_bdt, p.method, p.payment_type, p.coupon_code, p.discount_bdt, p.trx_id, p.sender_phone, p.payment_time, p.proof_drive_file_id, p.status, p.verified_at, p.created_at,
+		        u.email, sms.amount_bdt, sms.sender_phone, sms.sms_time
+		 FROM payments p
+		 JOIN users u ON u.id = p.user_id
+		 LEFT JOIN bkash_sms_inbox sms ON sms.trx_id = p.trx_id
+		 %s
+		 ORDER BY p.created_at DESC LIMIT 100`,
+		whereClause,
+	)
+	lRows, err := s.pool.Query(ctx, q, args...)
+	if err == nil {
+		defer lRows.Close()
+		for lRows.Next() {
+			var item PendingPaymentRecord
+			if lRows.Scan(
+				&item.ID, &item.UserID, &item.DaysAdded, &item.AmountBDT, &item.SentAmountBDT, &item.WalletCreditedBDT, &item.Method, &item.PaymentType, &item.CouponCode, &item.DiscountBDT, &item.TrxID,
+				&item.SenderPhone, &item.PaymentTime, &item.ProofDriveFileID, &item.Status, &item.VerifiedAt, &item.CreatedAt,
+				&item.UserEmail, &item.SMSAmountBDT, &item.SMSSender, &item.SMSTime,
+			) == nil {
+				sum.Ledger = append(sum.Ledger, item)
+			}
+		}
+	}
+	return &sum, nil
 }

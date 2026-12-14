@@ -35,6 +35,7 @@ export interface User {
   next_payment_at?: string | null;
   billing_status?: "free" | "active" | "grace" | "suspended_unpaid";
   wallet_balance_bdt?: number;
+  lifetime_paid_bdt?: number;
 }
 
 export interface FileItem {

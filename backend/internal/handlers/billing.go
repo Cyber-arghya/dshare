@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -192,6 +193,158 @@ func (h *BillingHandler) PayWithWallet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"payment": p})
 }
 
+type subscribeWalletRequest struct {
+	Days       int    `json:"days"`
+	AmountBDT  int    `json:"amount_bdt"`
+	CouponCode string `json:"coupon_code"`
+}
+
+// SubscribeWithWallet buys/extends a subscription using Wallet balance + optional Discount Coupon.
+func (h *BillingHandler) SubscribeWithWallet(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	var req subscribeWalletRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	validPlan := false
+	for _, p := range h.getPlans(r) {
+		if p.Days == req.Days && p.AmountBDT == req.AmountBDT {
+			validPlan = true
+			break
+		}
+	}
+	if !validPlan {
+		writeError(w, http.StatusBadRequest, "selected plan does not match active plans")
+		return
+	}
+	p, err := h.Store.SubscribeWithWallet(r.Context(), uid, req.Days, req.AmountBDT, req.CouponCode)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.Hub.Broadcast("payment_updated")
+	writeJSON(w, http.StatusOK, map[string]any{"payment": p})
+}
+
+type couponPreviewRequest struct {
+	Code      string `json:"code"`
+	AmountBDT int    `json:"amount_bdt"`
+}
+
+// PreviewCoupon checks a discount coupon and returns discount_bdt + final_bdt.
+func (h *BillingHandler) PreviewCoupon(w http.ResponseWriter, r *http.Request) {
+	var req couponPreviewRequest
+	if err := decodeJSON(r, &req); err != nil || req.AmountBDT <= 0 {
+		writeError(w, http.StatusBadRequest, "valid code and amount_bdt are required")
+		return
+	}
+	c, disc, finalAmt, err := h.Store.PreviewCoupon(r.Context(), req.Code, req.AmountBDT)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"coupon":       c,
+		"discount_bdt": disc,
+		"final_bdt":    finalAmt,
+	})
+}
+
+// GetAdminFinanceSummary returns lifetime revenue, wallet totals, counts, leaderboard, and filtered ledger.
+func (h *BillingHandler) GetAdminFinanceSummary(w http.ResponseWriter, r *http.Request) {
+	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	sum, err := h.Store.GetAdminFinanceSummary(r.Context(), statusFilter)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load finance summary")
+		return
+	}
+	if sum.Leaderboard == nil {
+		sum.Leaderboard = []db.LeaderboardEntry{}
+	}
+	if sum.Ledger == nil {
+		sum.Ledger = []db.PendingPaymentRecord{}
+	}
+	writeJSON(w, http.StatusOK, sum)
+}
+
+type createCouponRequest struct {
+	Code          string `json:"code"`
+	DiscountType  string `json:"discount_type"`
+	DiscountValue int    `json:"discount_value"`
+	MaxUses       int    `json:"max_uses"`
+	ExpiresInDays int    `json:"expires_in_days"`
+}
+
+// ListCouponsAdmin lists all discount coupons.
+func (h *BillingHandler) ListCouponsAdmin(w http.ResponseWriter, r *http.Request) {
+	list, err := h.Store.ListCoupons(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load coupons")
+		return
+	}
+	if list == nil {
+		list = []db.CouponRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"coupons": list})
+}
+
+// CreateCouponAdmin creates a new discount coupon.
+func (h *BillingHandler) CreateCouponAdmin(w http.ResponseWriter, r *http.Request) {
+	var req createCouponRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	if len(code) < 3 {
+		writeError(w, http.StatusBadRequest, "coupon code must be at least 3 characters")
+		return
+	}
+	if req.DiscountType != "percent" && req.DiscountType != "fixed" {
+		writeError(w, http.StatusBadRequest, "discount_type must be percent or fixed")
+		return
+	}
+	if req.DiscountValue <= 0 || (req.DiscountType == "percent" && req.DiscountValue > 100) {
+		writeError(w, http.StatusBadRequest, "invalid discount_value")
+		return
+	}
+	if req.MaxUses <= 0 {
+		req.MaxUses = 100
+	}
+	var exp *time.Time
+	if req.ExpiresInDays > 0 {
+		t := time.Now().UTC().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
+		exp = &t
+	}
+	c, err := h.Store.CreateCoupon(r.Context(), code, req.DiscountType, req.DiscountValue, req.MaxUses, exp)
+	if err != nil {
+		writeError(w, http.StatusConflict, "coupon code already exists or could not be created")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"coupon": c})
+}
+
+// ToggleCouponAdmin toggles a coupon active/inactive.
+func (h *BillingHandler) ToggleCouponAdmin(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if err := h.Store.ToggleCoupon(r.Context(), id); err != nil {
+		writeError(w, http.StatusNotFound, "coupon not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "toggled"})
+}
+
+// DeleteCouponAdmin deletes a coupon.
+func (h *BillingHandler) DeleteCouponAdmin(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if err := h.Store.DeleteCoupon(r.Context(), id); err != nil {
+		writeError(w, http.StatusNotFound, "coupon not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
 type submitBkashRequest struct {
 	Days          int    `json:"days"`
 	AmountBDT     int    `json:"amount_bdt"`
@@ -351,10 +504,14 @@ func (h *BillingHandler) SubmitBkashPayment(w http.ResponseWriter, r *http.Reque
 		email = user.Email
 	}
 
+	desc := fmt.Sprintf("+%dd", req.Days)
+	if req.Days == 0 {
+		desc = "Wallet Deposit"
+	}
 	if matched {
-		_ = h.Store.NotifyAdmins(r.Context(), "payment_verified", "bKash Payment Auto-Verified", fmt.Sprintf("%s paid %d BDT (+%dd, TrxID %s).", email, req.AmountBDT, req.Days, trxID), "view_user", uid)
+		_ = h.Store.NotifyAdmins(r.Context(), "payment_verified", "bKash Payment Auto-Verified", fmt.Sprintf("%s paid %d BDT (%s, TrxID %s).", email, req.SentAmountBDT, desc, trxID), "view_user", uid)
 	} else {
-		_ = h.Store.NotifyAdmins(r.Context(), "payment_pending", "bKash Payment Pending Review", fmt.Sprintf("%s submitted TrxID %s from %s (%d BDT, waiting SMS/approval).", email, trxID, senderPhone, req.AmountBDT), "mark_paid", uid)
+		_ = h.Store.NotifyAdmins(r.Context(), "payment_pending", "bKash Payment Pending Review", fmt.Sprintf("%s submitted TrxID %s from %s (%d BDT, %s — waiting SMS/approval).", email, trxID, senderPhone, req.SentAmountBDT, desc), "mark_paid", uid)
 	}
 	h.Hub.Broadcast("payment_updated")
 

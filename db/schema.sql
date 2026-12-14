@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS users (
     next_payment_at TIMESTAMP WITH TIME ZONE,
     billing_status VARCHAR(32) NOT NULL DEFAULT 'free' CHECK (billing_status IN ('free', 'active', 'grace', 'suspended_unpaid')),
     wallet_balance_bdt INT NOT NULL DEFAULT 0,
+    lifetime_paid_bdt INT NOT NULL DEFAULT 0,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
@@ -139,6 +140,9 @@ CREATE TABLE IF NOT EXISTS payments (
     sent_amount_bdt INT NOT NULL DEFAULT 0,
     wallet_credited_bdt INT NOT NULL DEFAULT 0,
     method VARCHAR(32) NOT NULL DEFAULT 'bkash' CHECK (method IN ('bkash', 'manual', 'wallet')),
+    payment_type VARCHAR(32) NOT NULL DEFAULT 'subscription' CHECK (payment_type IN ('wallet_topup', 'subscription', 'manual')),
+    coupon_code VARCHAR(64),
+    discount_bdt INT NOT NULL DEFAULT 0,
     trx_id VARCHAR(64) UNIQUE,
     sender_phone VARCHAR(32),
     payment_time VARCHAR(64),
@@ -161,6 +165,19 @@ CREATE TABLE IF NOT EXISTS bkash_sms_inbox (
 
 CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_payments_trx ON payments(trx_id);
+
+-- 10. DISCOUNT COUPONS TABLE
+CREATE TABLE IF NOT EXISTS coupons (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    code VARCHAR(64) UNIQUE NOT NULL,
+    discount_type VARCHAR(16) NOT NULL CHECK (discount_type IN ('percent', 'fixed')),
+    discount_value INT NOT NULL CHECK (discount_value > 0),
+    max_uses INT NOT NULL DEFAULT 100 CHECK (max_uses > 0),
+    used_count INT NOT NULL DEFAULT 0 CHECK (used_count >= 0),
+    expires_at TIMESTAMP WITH TIME ZONE,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
 
 -- PERFORMANCE INDEXES
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);

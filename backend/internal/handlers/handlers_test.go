@@ -148,6 +148,27 @@ func (m *mockStore) RejectPayment(ctx context.Context, paymentID string) error {
 func (m *mockStore) PayWithWallet(ctx context.Context, userID string, days, amountBDT int) (*db.PaymentRecord, error) {
 	return &db.PaymentRecord{ID: "p-w1", Method: "wallet", Status: "verified"}, nil
 }
+func (m *mockStore) SubscribeWithWallet(ctx context.Context, userID string, days, baseAmountBDT int, couponCode string) (*db.PaymentRecord, error) {
+	return &db.PaymentRecord{ID: "p-s1", Method: "wallet", PaymentType: "subscription", Status: "verified"}, nil
+}
+func (m *mockStore) PreviewCoupon(ctx context.Context, code string, baseAmountBDT int) (*db.CouponRecord, int, int, error) {
+	return nil, 0, baseAmountBDT, nil
+}
+func (m *mockStore) CreateCoupon(ctx context.Context, code, discountType string, discountValue, maxUses int, expiresAt *time.Time) (*db.CouponRecord, error) {
+	return &db.CouponRecord{ID: "c-1", Code: code}, nil
+}
+func (m *mockStore) ListCoupons(ctx context.Context) ([]db.CouponRecord, error) {
+	return nil, nil
+}
+func (m *mockStore) ToggleCoupon(ctx context.Context, id string) error {
+	return nil
+}
+func (m *mockStore) DeleteCoupon(ctx context.Context, id string) error {
+	return nil
+}
+func (m *mockStore) GetAdminFinanceSummary(ctx context.Context, statusFilter string) (*db.FinanceSummary, error) {
+	return &db.FinanceSummary{}, nil
+}
 func (m *mockStore) SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error {
 	return nil
 }
