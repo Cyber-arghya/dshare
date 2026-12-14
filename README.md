@@ -22,6 +22,28 @@ For full architectural context, codebase map, engineering invariants, and user m
   - **Safe Drive Link & Secondary Gmail OAuth:** Browse secondary Gmail Drives, download to PC, import to **5TB Vault** or **Direct Gmail -> Gmail Transfer** with **Pause / Resume / Stop / Delete** job controls.
 - **Multi-User Admin Console & Setup Wizard:** First-run browser Setup Wizard, per-user storage quota editing, user suspend/activate/delete, and one-time invite tokens.
 
+## Who Can Use Dshare & What You Need
+
+### Option A: Join an Existing Dshare Vault (End User)
+- **Requirements:** Only an **Invite Code** from the vault admin (no server, no Google Cloud setup, no Gmail required).
+- **How to start:** Open the vault URL -> click **Use Invite Code** -> enter email, password, and invite code.
+
+### Option B: Self-Host Your Own Dshare (Admin / Owner)
+Anyone with a **Gmail account** can run their own Dshare instance for **\$0** (zero server storage needed — your Google Drive holds all encrypted/isolated user files):
+1. **Google Account + Free Google Drive API OAuth Credentials:**
+   - Go to [Google Cloud Console](https://console.cloud.google.com/) -> create a free project (no credit card / billing required) -> enable **Google Drive API**.
+   - Configure **OAuth Consent Screen** (External; add your email under **Test users** while in testing, or publish the app).
+   - Create **OAuth 2.0 Client ID (Web application)** and add your callback URL under **Authorized redirect URIs**:
+     - Local: `http://localhost:8080/migrate/google/callback`
+     - Public domain: `https://<your-api-domain>/migrate/google/callback`
+2. **Master Google Drive Folder:**
+   - Create a folder named `PrivateCloud_Users` in your Google Drive and copy its Folder ID from the URL (`https://drive.google.com/drive/folders/<FOLDER_ID>`).
+3. **Runtime (Pick One):**
+   - **Docker Desktop / VPS (Recommended):** Follow *Quick Self-Host Deployment* below.
+   - **Local Windows / Linux:** Go 1.22+, Node.js 20+, PostgreSQL 16+ (or use [`scripts/start-dshare.ps1`](scripts/start-dshare.ps1) on Windows).
+4. *(Optional)* **Public Sharing Domain:** Connect any domain to a free **Cloudflare Tunnel** (`cloudflared`) pointing to `:3000` (Web) and `:8080` (Go API).
+5. **First-Run Setup Wizard:** Open `http://localhost:3000` -> create your Admin account -> enter your Google Client ID, Client Secret, and `PrivateCloud_Users` Folder ID -> generate **Invite Codes** in the **Admin** tab for family/friends.
+
 ## Quick Self-Host Deployment (Docker + GHCR)
 
 1. Copy the production environment template and set your secrets:
