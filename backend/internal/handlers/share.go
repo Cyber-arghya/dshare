@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"archive/zip"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -399,4 +402,148 @@ func (h *ShareHandler) ThumbnailAlbumFile(w http.ResponseWriter, r *http.Request
 		}
 	}
 	writeError(w, http.StatusNotFound, "file not found in album")
+}
+
+// ListMyAlbums returns all albums created by the authenticated user.
+func (h *ShareHandler) ListMyAlbums(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	albums, err := h.Store.ListUserSharedAlbums(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list albums")
+		return
+	}
+	if albums == nil {
+		albums = []db.SharedAlbumItem{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"albums": albums})
+}
+
+type updateAlbumRequest struct {
+	Title   string   `json:"title"`
+	FileIDs []string `json:"file_ids"`
+}
+
+// UpdateAlbum renames an album or updates its included files.
+func (h *ShareHandler) UpdateAlbum(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	albumID := chi.URLParam(r, "id")
+	var req updateAlbumRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = "Shared Album"
+	}
+	if len(req.FileIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "album must contain at least one file")
+		return
+	}
+	if err := h.Store.UpdateSharedAlbum(r.Context(), albumID, uid, title, req.FileIDs); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "album not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to update album")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
+// RevokeAlbum deletes/revokes an album share link owned by the user.
+func (h *ShareHandler) RevokeAlbum(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	albumID := chi.URLParam(r, "id")
+	if err := h.Store.DeleteSharedAlbum(r.Context(), albumID, uid); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "album not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to revoke album")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
+}
+
+// DownloadAlbumZip streams the entire album (or selected ?ids=...) as a ZIP archive.
+func (h *ShareHandler) DownloadAlbumZip(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	album, statusCode, errMsg := h.verifyAlbumAccess(r, token)
+	if statusCode != http.StatusOK {
+		writeError(w, statusCode, errMsg)
+		return
+	}
+
+	rawIDs := strings.TrimSpace(r.URL.Query().Get("ids"))
+	selected := make(map[string]struct{})
+	if rawIDs != "" {
+		for _, part := range strings.Split(rawIDs, ",") {
+			if id := strings.TrimSpace(part); id != "" {
+				selected[id] = struct{}{}
+			}
+		}
+	}
+
+	var filesToZip []db.FileRecord
+	for _, f := range album.Files {
+		if len(selected) > 0 {
+			if _, ok := selected[f.ID]; !ok {
+				continue
+			}
+		}
+		filesToZip = append(filesToZip, f)
+	}
+	if len(filesToZip) == 0 {
+		writeError(w, http.StatusNotFound, "no matching files to download")
+		return
+	}
+
+	safeName := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		if r == ' ' {
+			return '-'
+		}
+		return -1
+	}, album.Album.Title)
+	if safeName == "" {
+		safeName = "dshare-album"
+	}
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.zip"`, safeName))
+	w.WriteHeader(http.StatusOK)
+
+	zw := zip.NewWriter(w)
+	defer zw.Close()
+
+	usedNames := make(map[string]int)
+	for _, f := range filesToZip {
+		resp, err := h.Drive.OpenDownloadStream(r.Context(), f.DriveFileID, "")
+		if err != nil {
+			continue
+		}
+		name := filepath.Base(f.Name)
+		if count, exists := usedNames[name]; exists {
+			ext := filepath.Ext(name)
+			stem := strings.TrimSuffix(name, ext)
+			name = fmt.Sprintf("%s-%d%s", stem, count+1, ext)
+			usedNames[filepath.Base(f.Name)] = count + 1
+		} else {
+			usedNames[name] = 1
+		}
+
+		header := &zip.FileHeader{
+			Name:   name,
+			Method: zip.Store, // Zero extra CPU for already-compressed photos/videos
+		}
+		header.Modified = f.CreatedAt
+		entryWriter, err := zw.CreateHeader(header)
+		if err == nil {
+			_, _ = io.Copy(entryWriter, resp.Body)
+		}
+		resp.Body.Close()
+	}
 }

@@ -118,6 +118,20 @@ type SharedAlbumWithFiles struct {
 	Files []FileRecord
 }
 
+// SharedAlbumItem summarizes an album for the owner's Albums & My Shares views.
+type SharedAlbumItem struct {
+	ID                string     `json:"id"`
+	Title             string     `json:"title"`
+	ShortToken        string     `json:"short_token"`
+	PasswordProtected bool       `json:"password_protected"`
+	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
+	FileIDs           []string   `json:"file_ids"`
+	ItemCount         int        `json:"item_count"`
+	TotalBytes        int64      `json:"total_bytes"`
+	CoverFileID       *string    `json:"cover_file_id,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+}
+
 // MigrationJob tracks a server-to-server Google Drive migration task.
 type MigrationJob struct {
 	ID           string    `json:"id"`
@@ -183,6 +197,9 @@ type Store interface {
 	DeleteShareLink(ctx context.Context, shareID, userID string) error
 	CreateSharedAlbum(ctx context.Context, album SharedAlbum) (*SharedAlbum, error)
 	GetSharedAlbumByToken(ctx context.Context, token string) (*SharedAlbumWithFiles, error)
+	ListUserSharedAlbums(ctx context.Context, userID string) ([]SharedAlbumItem, error)
+	UpdateSharedAlbum(ctx context.Context, albumID, userID, title string, fileIDs []string) error
+	DeleteSharedAlbum(ctx context.Context, albumID, userID string) error
 	CreateMigrationJob(ctx context.Context, userID, sourceEmail string) (*MigrationJob, error)
 	GetMigrationJob(ctx context.Context, jobID, userID string) (*MigrationJob, error)
 	ListMigrationJobs(ctx context.Context, userID string) ([]MigrationJob, error)
@@ -957,6 +974,66 @@ func (s *PgStore) GetSharedAlbumByToken(ctx context.Context, token string) (*Sha
 		res.Files = append(res.Files, f)
 	}
 	return &res, rows.Err()
+}
+
+func (s *PgStore) ListUserSharedAlbums(ctx context.Context, userID string) ([]SharedAlbumItem, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT
+			a.id, a.title, a.short_token, (a.password_hash IS NOT NULL), a.expires_at, a.file_ids, a.created_at,
+			COALESCE((SELECT COUNT(*) FROM files f WHERE f.id = ANY(a.file_ids) AND f.user_id = a.user_id AND f.trashed_at IS NULL), 0)::INT AS item_count,
+			COALESCE((SELECT SUM(f.size_bytes) FROM files f WHERE f.id = ANY(a.file_ids) AND f.user_id = a.user_id AND f.trashed_at IS NULL), 0)::BIGINT AS total_bytes,
+			(SELECT f.id FROM files f WHERE f.id = ANY(a.file_ids) AND f.user_id = a.user_id AND f.trashed_at IS NULL ORDER BY COALESCE(f.taken_at, f.created_at) DESC LIMIT 1) AS cover_file_id
+		 FROM shared_albums a
+		 WHERE a.user_id = $1
+		 ORDER BY a.created_at DESC`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []SharedAlbumItem
+	for rows.Next() {
+		var item SharedAlbumItem
+		if err := rows.Scan(
+			&item.ID, &item.Title, &item.ShortToken, &item.PasswordProtected,
+			&item.ExpiresAt, &item.FileIDs, &item.CreatedAt,
+			&item.ItemCount, &item.TotalBytes, &item.CoverFileID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (s *PgStore) UpdateSharedAlbum(ctx context.Context, albumID, userID, title string, fileIDs []string) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE shared_albums SET title = $1, file_ids = $2 WHERE id = $3 AND user_id = $4`,
+		title, fileIDs, albumID, userID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) DeleteSharedAlbum(ctx context.Context, albumID, userID string) error {
+	tag, err := s.pool.Exec(ctx,
+		`DELETE FROM shared_albums WHERE id = $1 AND user_id = $2`,
+		albumID, userID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PgStore) CreateMigrationJob(ctx context.Context, userID, sourceEmail string) (*MigrationJob, error) {

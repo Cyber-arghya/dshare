@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   CloudDownload,
+  FolderHeart,
   HardDrive,
   Image as ImageIcon,
   LogOut,
@@ -21,6 +22,7 @@ import {
   User,
 } from "@/lib/api";
 import { AdminConsole } from "@/components/AdminConsole";
+import { AlbumsPanel } from "@/components/AlbumsPanel";
 import { BinPanel } from "@/components/BinPanel";
 import { Crumb, FileManager } from "@/components/FileManager";
 import { MigrationPanel } from "@/components/MigrationPanel";
@@ -40,9 +42,9 @@ export default function HomePage() {
     needs_setup: boolean;
     drive_configured: boolean;
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<"vault" | "photos" | "starred" | "import" | "shares" | "bin" | "admin">("vault");
+  const [activeTab, setActiveTab] = useState<"vault" | "photos" | "albums" | "starred" | "import" | "shares" | "bin" | "admin">("vault");
 
-  const switchTab = (tab: "vault" | "photos" | "starred" | "import" | "shares" | "bin" | "admin") => {
+  const switchTab = (tab: "vault" | "photos" | "albums" | "starred" | "import" | "shares" | "bin" | "admin") => {
     setActiveTab(tab);
     const url = tab === "vault" ? "/" : `/?tab=${tab}`;
     window.history.replaceState(window.history.state, "", url);
@@ -51,7 +53,7 @@ export default function HomePage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const t = params.get("tab");
-    if (t === "photos" || t === "starred" || t === "import" || t === "shares" || t === "bin" || t === "admin") {
+    if (t === "photos" || t === "albums" || t === "starred" || t === "import" || t === "shares" || t === "bin" || t === "admin") {
       setActiveTab(t);
     }
   }, []);
@@ -397,6 +399,17 @@ export default function HomePage() {
               </button>
               <button
                 type="button"
+                onClick={() => switchTab("albums")}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
+                  activeTab === "albums"
+                    ? "bg-sky-500/20 text-sky-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <FolderHeart className="h-3.5 w-3.5" /> Albums
+              </button>
+              <button
+                type="button"
                 onClick={() => switchTab("starred")}
                 className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
                   activeTab === "starred"
@@ -485,6 +498,13 @@ export default function HomePage() {
           onChanged={() => {
             void loadFiles(currentFolderId);
             void refreshProfile();
+          }}
+        />
+      ) : activeTab === "albums" ? (
+        <AlbumsPanel
+          onPreview={(item, allMedia) => {
+            setPreviewSiblings(allMedia);
+            setPreviewTarget(item);
           }}
         />
       ) : activeTab === "starred" ? (

@@ -252,6 +252,15 @@ func (m *mockStore) CreateSharedAlbum(ctx context.Context, album db.SharedAlbum)
 func (m *mockStore) GetSharedAlbumByToken(ctx context.Context, token string) (*db.SharedAlbumWithFiles, error) {
 	return nil, db.ErrNotFound
 }
+func (m *mockStore) ListUserSharedAlbums(ctx context.Context, userID string) ([]db.SharedAlbumItem, error) {
+	return nil, nil
+}
+func (m *mockStore) UpdateSharedAlbum(ctx context.Context, albumID, userID, title string, fileIDs []string) error {
+	return nil
+}
+func (m *mockStore) DeleteSharedAlbum(ctx context.Context, albumID, userID string) error {
+	return nil
+}
 func (m *mockStore) CreateMigrationJob(ctx context.Context, userID, sourceEmail string) (*db.MigrationJob, error) {
 	return &db.MigrationJob{ID: "job-1", UserID: userID, SourceEmail: sourceEmail, Status: "pending"}, nil
 }
