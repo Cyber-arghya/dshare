@@ -234,7 +234,9 @@ export function BillingPanel({
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-slate-100">
-                      {p.amount_bdt} BDT (+{p.days_added} days)
+                      {p.days_added > 0
+                        ? `${p.sent_amount_bdt || p.amount_bdt} BDT (+${p.days_added} days)`
+                        : `${p.sent_amount_bdt || p.wallet_credited_bdt || 0} BDT (Wallet Deposit)`}
                     </span>
                     <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">
                       {p.method}

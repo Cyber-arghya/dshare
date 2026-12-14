@@ -40,6 +40,8 @@ interface PaymentRecord {
 
 interface PendingPaymentRecord extends PaymentRecord {
   user_email: string;
+  sent_amount_bdt?: number;
+  payment_time?: string | null;
   sms_amount_bdt?: number | null;
   sms_sender?: string | null;
   sms_time?: string | null;
@@ -827,14 +829,16 @@ export function AdminConsole({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-slate-100">{p.user_email}</span>
                       <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                        {p.amount_bdt} BDT · +{p.days_added}d
+                        Claimed: {p.sent_amount_bdt || p.amount_bdt} BDT ·{" "}
+                        {p.days_added > 0 ? `+${p.days_added}d (${p.amount_bdt} BDT)` : "Wallet Only"}
                       </span>
                       <code className="rounded bg-slate-950 px-2 py-0.5 text-sky-300">
                         {p.trx_id}
                       </code>
                     </div>
                     <p className="mt-1 text-[11px] text-slate-400">
-                      Sender: {p.sender_phone || "N/A"} · Submitted:{" "}
+                      Sender: {p.sender_phone || "N/A"}
+                      {p.payment_time ? ` · User Time: ${p.payment_time}` : ""} · Submitted:{" "}
                       {new Date(p.created_at).toLocaleString()}
                       {p.sms_amount_bdt != null && (
                         <span className="ml-2 text-emerald-300">

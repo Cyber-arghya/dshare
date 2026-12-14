@@ -193,10 +193,12 @@ func (h *BillingHandler) PayWithWallet(w http.ResponseWriter, r *http.Request) {
 }
 
 type submitBkashRequest struct {
-	Days        int    `json:"days"`
-	AmountBDT   int    `json:"amount_bdt"`
-	TrxID       string `json:"trx_id"`
-	SenderPhone string `json:"sender_phone"`
+	Days          int    `json:"days"`
+	AmountBDT     int    `json:"amount_bdt"`
+	SentAmountBDT int    `json:"sent_amount_bdt"`
+	TrxID         string `json:"trx_id"`
+	SenderPhone   string `json:"sender_phone"`
+	PaymentTime   string `json:"payment_time"`
 }
 
 const maxProofBytes = 5 << 20 // 5 MB
@@ -259,8 +261,10 @@ func (h *BillingHandler) SubmitBkashPayment(w http.ResponseWriter, r *http.Reque
 		}
 		req.Days, _ = strconv.Atoi(r.FormValue("days"))
 		req.AmountBDT, _ = strconv.Atoi(r.FormValue("amount_bdt"))
+		req.SentAmountBDT, _ = strconv.Atoi(r.FormValue("sent_amount_bdt"))
 		req.TrxID = r.FormValue("trx_id")
 		req.SenderPhone = r.FormValue("sender_phone")
+		req.PaymentTime = strings.TrimSpace(r.FormValue("payment_time"))
 
 		trxID := strings.ToUpper(strings.TrimSpace(req.TrxID))
 		if file, hdr, err := r.FormFile("proof"); err == nil {
@@ -306,21 +310,32 @@ func (h *BillingHandler) SubmitBkashPayment(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Validate plan duration & price against Admin's configured billing_plans (prevents price tampering)
-	plans := h.getPlans(r)
-	validPlan := false
-	for _, p := range plans {
-		if p.Days == req.Days && p.AmountBDT == req.AmountBDT {
-			validPlan = true
-			break
-		}
-	}
-	if !validPlan {
-		writeError(w, http.StatusBadRequest, "selected plan duration or amount does not match active plans")
+	if req.SentAmountBDT <= 0 {
+		writeError(w, http.StatusBadRequest, "sent amount (BDT) must be greater than 0")
 		return
 	}
 
-	p, matched, err := h.Store.SubmitBkashPayment(r.Context(), uid, req.Days, req.AmountBDT, trxID, senderPhone, proofDriveFileID)
+	// Plan is optional (days=0, amount_bdt=0 => Wallet Top-Up Only). If selected, validate against billing_plans.
+	if req.Days > 0 || req.AmountBDT > 0 {
+		plans := h.getPlans(r)
+		validPlan := false
+		for _, p := range plans {
+			if p.Days == req.Days && p.AmountBDT == req.AmountBDT {
+				validPlan = true
+				break
+			}
+		}
+		if !validPlan {
+			writeError(w, http.StatusBadRequest, "selected plan duration or amount does not match active plans")
+			return
+		}
+		if req.SentAmountBDT < req.AmountBDT {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("sent amount (%d BDT) is less than selected plan (%d BDT)", req.SentAmountBDT, req.AmountBDT))
+			return
+		}
+	}
+
+	p, matched, err := h.Store.SubmitBkashPayment(r.Context(), uid, req.Days, req.AmountBDT, req.SentAmountBDT, trxID, senderPhone, strings.TrimSpace(req.PaymentTime), proofDriveFileID)
 	if err != nil {
 		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "23505") {
 			writeError(w, http.StatusConflict, "this TrxID has already been submitted")
