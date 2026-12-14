@@ -124,14 +124,26 @@ func (m *mockStore) MarkAllNotificationsRead(ctx context.Context, userID string)
 func (m *mockStore) RecordManualPayment(ctx context.Context, userID string, days, amountBDT int, noteTrx string) error {
 	return nil
 }
-func (m *mockStore) SubmitBkashPayment(ctx context.Context, userID string, days, amountBDT int, trxID, senderPhone string) (*db.PaymentRecord, bool, error) {
+func (m *mockStore) SubmitBkashPayment(ctx context.Context, userID string, days, amountBDT int, trxID, senderPhone, proofDriveFileID string) (*db.PaymentRecord, bool, error) {
 	return &db.PaymentRecord{ID: "p-1", Status: "pending"}, false, nil
 }
-func (m *mockStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT int, senderPhone, rawSMS string) (string, error) {
+func (m *mockStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT int, senderPhone, smsTime, rawSMS string) (string, error) {
 	return "", nil
 }
 func (m *mockStore) ListUserPayments(ctx context.Context, userID string) ([]db.PaymentRecord, error) {
 	return nil, nil
+}
+func (m *mockStore) ListPendingPayments(ctx context.Context) ([]db.PendingPaymentRecord, error) {
+	return nil, nil
+}
+func (m *mockStore) GetPaymentByID(ctx context.Context, paymentID string) (*db.PaymentRecord, error) {
+	return nil, db.ErrNotFound
+}
+func (m *mockStore) ApprovePayment(ctx context.Context, paymentID string) (string, error) {
+	return "", nil
+}
+func (m *mockStore) RejectPayment(ctx context.Context, paymentID string) error {
+	return nil
 }
 func (m *mockStore) SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error {
 	return nil
@@ -143,6 +155,9 @@ func (m *mockStore) SetResetToken(ctx context.Context, userID, tokenHash string,
 	return nil
 }
 func (m *mockStore) ResetPasswordByToken(ctx context.Context, tokenHash, newPasswordHash string) error {
+	return nil
+}
+func (m *mockStore) UpdateUserPassword(ctx context.Context, userID, newPasswordHash string) error {
 	return nil
 }
 func (m *mockStore) RegisterWithInvite(ctx context.Context, email, passwordHash, inviteCode, driveRootFolderID string) (*db.User, error) {

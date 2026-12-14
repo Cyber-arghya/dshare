@@ -7,11 +7,13 @@ import {
   FolderHeart,
   HardDrive,
   Image as ImageIcon,
+  KeyRound,
   LogOut,
   Shield,
   ShieldCheck,
   Star,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   API_BASE,
@@ -88,6 +90,14 @@ export default function HomePage() {
   const [crumbs, setCrumbs] = useState<Crumb[]>([{ id: null, name: "My Vault" }]);
   const [shareTarget, setShareTarget] = useState<FileItem | null>(null);
   const [showBilling, setShowBilling] = useState(false);
+  const [showForgot, setShowForgot] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotMsg, setForgotMsg] = useState<string | null>(null);
+  const [showChangePW, setShowChangePW] = useState(false);
+  const [currPW, setCurrPW] = useState("");
+  const [newPW, setNewPW] = useState("");
+  const [pwMsg, setPwMsg] = useState<string | null>(null);
+  const [pwErr, setPwErr] = useState<string | null>(null);
   const [previewTarget, setPreviewTarget] = useState<FileItem | null>(null);
   const [previewSiblings, setPreviewSiblings] = useState<FileItem[]>([]);
 
@@ -361,6 +371,58 @@ export default function HomePage() {
               {authMode === "login" ? "Unlock Vault" : "Create Account"}
             </button>
 
+            {authMode === "login" && (
+              <div className="text-right">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowForgot((v) => !v);
+                    setForgotEmail(email);
+                    setForgotMsg(null);
+                  }}
+                  className="text-xs text-sky-400 hover:underline"
+                >
+                  Forgot password?
+                </button>
+              </div>
+            )}
+
+            {authMode === "login" && showForgot && (
+              <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs">
+                <p className="text-slate-300">
+                  Request a 1-time password reset link from your Admin:
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="email"
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    placeholder="Your account email"
+                    className="flex-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setForgotMsg(null);
+                      try {
+                        const res = await apiFetch<{ message: string }>("/auth/forgot-password", {
+                          method: "POST",
+                          body: JSON.stringify({ email: forgotEmail.trim() }),
+                        });
+                        setForgotMsg(res.message);
+                      } catch (err) {
+                        setForgotMsg((err as Error).message);
+                      }
+                    }}
+                    className="rounded bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-500"
+                  >
+                    Send Request
+                  </button>
+                </div>
+                {forgotMsg && <p className="text-emerald-300">{forgotMsg}</p>}
+              </div>
+            )}
+
             <div className="relative flex items-center py-1">
               <div className="flex-grow border-t border-slate-800" />
               <span className="mx-3 text-[11px] uppercase text-slate-500">or</span>
@@ -537,6 +599,20 @@ export default function HomePage() {
 
             <button
               type="button"
+              onClick={() => {
+                setPwMsg(null);
+                setPwErr(null);
+                setShowChangePW(true);
+              }}
+              title="Change Password"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Password</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleLogout}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
             >
@@ -555,24 +631,46 @@ export default function HomePage() {
         </div>
       </header>
 
-      {/* 7-Day Grace Period Billing Warning Banner */}
-      {user.billing_status === "grace" && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-          <span>
-            <strong>Payment Overdue:</strong> Your Dshare subscription is in a 7-day grace period.
-            Please complete payment to prevent automatic account suspension.
-          </span>
+      {/* Trial / Due Reminder Banner (<= 5 days left) */}
+      {user.role !== "admin" &&
+        user.billing_status === "active" &&
+        user.next_payment_at &&
+        new Date(user.next_payment_at).getTime() - Date.now() <= 5 * 86400000 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+            <span>
+              <strong>Renewal Due Soon:</strong> Your access expires on{" "}
+              {new Date(user.next_payment_at).toLocaleDateString()}. Pay via bKash to keep your
+              vault active.
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowBilling(true)}
+              className="rounded-lg bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-500"
+            >
+              Pay via bKash
+            </button>
+          </div>
+        )}
+
+      {user.billing_status === "suspended_unpaid" && user.role !== "admin" ? (
+        <section className="mx-auto my-8 max-w-lg rounded-2xl border border-rose-500/40 bg-slate-900 p-6 text-center shadow-xl">
+          <CreditCard className="mx-auto h-10 w-10 text-rose-400" />
+          <h2 className="mt-3 text-lg font-bold text-slate-100">
+            Account Suspended (Unpaid Bill)
+          </h2>
+          <p className="mt-2 text-xs text-slate-300">
+            Your 30-day cycle has ended. Complete your bKash payment to automatically reactivate
+            your vault and restore access to all files.
+          </p>
           <button
             type="button"
             onClick={() => setShowBilling(true)}
-            className="rounded-lg bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-500"
+            className="mt-4 inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-500"
           >
-            Pay via bKash
+            <CreditCard className="h-4 w-4" /> Pay via bKash to Reactivate
           </button>
-        </div>
-      )}
-
-      {(user.role === "admin" || user.role === "moderator") && activeTab === "admin" ? (
+        </section>
+      ) : (user.role === "admin" || user.role === "moderator") && activeTab === "admin" ? (
         <AdminConsole currentAdminId={user.id} currentRole={user.role} />
       ) : activeTab === "photos" ? (
         <PhotosPanel
@@ -652,6 +750,82 @@ export default function HomePage() {
           onClose={() => setShowBilling(false)}
           onUpdated={() => void refreshProfile()}
         />
+      )}
+      {showChangePW && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setPwErr(null);
+              setPwMsg(null);
+              try {
+                await apiFetch("/auth/change-password", {
+                  method: "POST",
+                  body: JSON.stringify({ current_password: currPW, new_password: newPW }),
+                });
+                setPwMsg("Password updated successfully.");
+                setCurrPW("");
+                setNewPW("");
+              } catch (err) {
+                setPwErr((err as Error).message);
+              }
+            }}
+            className="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-100">Change Password</h3>
+              <button
+                type="button"
+                onClick={() => setShowChangePW(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-300">Current Password</label>
+                <input
+                  type="password"
+                  required
+                  value={currPW}
+                  onChange={(e) => setCurrPW(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300">
+                  New Password (min 8 chars)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newPW}
+                  onChange={(e) => setNewPW(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                />
+              </div>
+              {pwErr && <p className="text-rose-400">{pwErr}</p>}
+              {pwMsg && <p className="text-emerald-300">{pwMsg}</p>}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowChangePW(false)}
+                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-slate-800"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-sky-600 px-4 py-1.5 font-semibold text-white hover:bg-sky-500"
+                >
+                  Update Password
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       )}
       <PreviewDialog
         file={previewTarget}

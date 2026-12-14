@@ -31,9 +31,18 @@ interface PaymentRecord {
   amount_bdt: number;
   days_added: number;
   trx_id: string;
+  sender_phone?: string | null;
+  proof_drive_file_id?: string | null;
   method: string;
   status: string;
   created_at: string;
+}
+
+interface PendingPaymentRecord extends PaymentRecord {
+  user_email: string;
+  sms_amount_bdt?: number | null;
+  sms_sender?: string | null;
+  sms_time?: string | null;
 }
 
 interface AdminUser extends User {
@@ -111,6 +120,9 @@ export function AdminConsole({
   const [billingPlans, setBillingPlans] = useState<BillingPlan[]>([]);
   const [savingBilling, setSavingBilling] = useState(false);
   const [secretCopied, setSecretCopied] = useState(false);
+  const [pendingPayments, setPendingPayments] = useState<PendingPaymentRecord[]>([]);
+  const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
+  const [busyPaymentId, setBusyPaymentId] = useState<string | null>(null);
 
   const syncModalFields = useCallback((u: AdminUser) => {
     setModalQuotaGB(String(Math.round(u.storage_quota_bytes / 1073741824)));
@@ -155,6 +167,7 @@ export function AdminConsole({
         Promise<{ users: AdminUser[] }>,
         Promise<{ invites: InviteItem[] }>,
         Promise<{ bkash_number: string; webhook_secret: string; plans: BillingPlan[] } | null>,
+        Promise<{ payments: PendingPaymentRecord[] } | null>,
       ] = [
         apiFetch<SystemStats>("/admin/stats"),
         apiFetch<{ users: AdminUser[] }>("/admin/users"),
@@ -164,8 +177,13 @@ export function AdminConsole({
               "/admin/billing-settings"
             ).catch(() => null)
           : Promise.resolve(null),
+        isAdmin
+          ? apiFetch<{ payments: PendingPaymentRecord[] }>("/admin/payments/pending").catch(
+              () => null
+            )
+          : Promise.resolve(null),
       ];
-      const [s, u, i, b] = await Promise.all(reqs);
+      const [s, u, i, b, pend] = await Promise.all(reqs);
       setStats(s);
       setUsers(u.users);
       setInvites(i.invites);
@@ -173,6 +191,9 @@ export function AdminConsole({
         setBkashNumber(b.bkash_number || "");
         setWebhookSecret(b.webhook_secret || "");
         setBillingPlans(b.plans || []);
+      }
+      if (pend) {
+        setPendingPayments(pend.payments || []);
       }
       setManagedUser((prev) =>
         prev ? u.users.find((x) => x.id === prev.id) || null : null
@@ -186,40 +207,6 @@ export function AdminConsole({
 
   useEffect(() => {
     void loadAll();
-  }, [loadAll]);
-
-  // 0-delay SSE Live Updates for user signups, quota updates & bKash payments
-  useEffect(() => {
-    const token = getToken();
-    if (!token) return;
-    const ctrl = new AbortController();
-    (async () => {
-      try {
-        const base = await ensureApiBase();
-        const res = await fetch(`${base}/events/stream`, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: ctrl.signal,
-        });
-        if (!res.ok || !res.body) return;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const chunk = decoder.decode(value, { stream: true });
-          if (
-            chunk.includes("user_joined") ||
-            chunk.includes("user_updated") ||
-            chunk.includes("payment_updated")
-          ) {
-            void loadAll();
-          }
-        }
-      } catch {
-        // Stream closed on unmount
-      }
-    })();
-    return () => ctrl.abort();
   }, [loadAll]);
 
   const handleMintInvite = async (e: React.FormEvent) => {
@@ -244,10 +231,61 @@ export function AdminConsole({
   };
 
   const handleRevokeInvite = async (code: string) => {
-    await apiFetch(`/admin/invites/${encodeURIComponent(code)}`, {
-      method: "DELETE",
-    });
-    await loadAll();
+    setError(null);
+    try {
+      await apiFetch(`/admin/invites/${encodeURIComponent(code)}`, {
+        method: "DELETE",
+      });
+      setNotice("Invite revoked.");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      await loadAll();
+    }
+  };
+
+  const handleApprovePending = async (p: PendingPaymentRecord) => {
+    setBusyPaymentId(p.id);
+    setError(null);
+    try {
+      await apiFetch(`/admin/payments/${p.id}/approve`, { method: "POST" });
+      setNotice(`Approved payment ${p.trx_id} for ${p.user_email} (+${p.days_added} days).`);
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusyPaymentId(null);
+    }
+  };
+
+  const handleRejectPending = async (p: PendingPaymentRecord) => {
+    setBusyPaymentId(p.id);
+    setError(null);
+    try {
+      await apiFetch(`/admin/payments/${p.id}/reject`, { method: "POST" });
+      setNotice(`Rejected payment ${p.trx_id}.`);
+      await loadAll();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusyPaymentId(null);
+    }
+  };
+
+  const handleViewProof = async (paymentId: string) => {
+    setError(null);
+    try {
+      const base = await ensureApiBase();
+      const token = getToken();
+      const res = await fetch(`${base}/admin/payments/${paymentId}/proof`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      if (!res.ok) throw new Error("Failed to load payment screenshot proof.");
+      const blob = await res.blob();
+      setProofPreviewUrl(URL.createObjectURL(blob));
+    } catch (err) {
+      setError((err as Error).message);
+    }
   };
 
   const handleCopyInviteLink = async (code: string) => {
@@ -755,6 +793,126 @@ export function AdminConsole({
           )}
         </div>
       </section>
+
+      {/* Pending bKash Approvals (Admin only) */}
+      {isAdmin && (
+        <section className="rounded-xl border border-slate-800 bg-slate-900">
+          <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <CreditCard className="h-4 w-4 text-amber-400" />
+              <h2 className="text-sm font-semibold text-slate-100">
+                Pending bKash Approvals ({pendingPayments.length})
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              className="inline-flex items-center gap-1 rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              <RefreshCw className="h-3 w-3" /> Refresh
+            </button>
+          </div>
+          {pendingPayments.length === 0 ? (
+            <p className="p-5 text-center text-xs text-slate-500">
+              No pending bKash payments waiting for approval.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-800">
+              {pendingPayments.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-100">{p.user_email}</span>
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                        {p.amount_bdt} BDT · +{p.days_added}d
+                      </span>
+                      <code className="rounded bg-slate-950 px-2 py-0.5 text-sky-300">
+                        {p.trx_id}
+                      </code>
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      Sender: {p.sender_phone || "N/A"} · Submitted:{" "}
+                      {new Date(p.created_at).toLocaleString()}
+                      {p.sms_amount_bdt != null && (
+                        <span className="ml-2 text-emerald-300">
+                          · SMS Arrived: {p.sms_amount_bdt} BDT from {p.sms_sender || "?"} (
+                          {p.sms_time || "time N/A"})
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {p.proof_drive_file_id && (
+                      <button
+                        type="button"
+                        onClick={() => void handleViewProof(p.id)}
+                        className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 font-medium text-sky-300 hover:bg-sky-500/20"
+                      >
+                        View Proof
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busyPaymentId === p.id}
+                      onClick={() => void handleApprovePending(p)}
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      Approve &amp; Release
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyPaymentId === p.id}
+                      onClick={() => void handleRejectPending(p)}
+                      className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Proof Image Lightbox */}
+      {proofPreviewUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => {
+            URL.revokeObjectURL(proofPreviewUrl);
+            setProofPreviewUrl(null);
+          }}
+        >
+          <div
+            className="relative max-h-[90vh] max-w-2xl overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 p-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex items-center justify-between text-xs text-slate-300">
+              <span className="font-semibold">bKash Payment Screenshot Proof</span>
+              <button
+                type="button"
+                onClick={() => {
+                  URL.revokeObjectURL(proofPreviewUrl);
+                  setProofPreviewUrl(null);
+                }}
+                className="rounded p-1 hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={proofPreviewUrl}
+              alt="Payment Proof"
+              className="max-h-[78vh] w-auto rounded-lg object-contain"
+            />
+          </div>
+        </div>
+      )}
 
       {/* bKash Personal & Termux SMS Auto-Verifier Settings (Admin only) */}
       {isAdmin && (

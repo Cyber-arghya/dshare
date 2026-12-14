@@ -138,6 +138,7 @@ CREATE TABLE IF NOT EXISTS payments (
     method VARCHAR(32) NOT NULL DEFAULT 'bkash' CHECK (method IN ('bkash', 'manual')),
     trx_id VARCHAR(64) UNIQUE,
     sender_phone VARCHAR(32),
+    proof_drive_file_id VARCHAR(255),
     status VARCHAR(32) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'verified', 'rejected')),
     verified_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
@@ -148,6 +149,7 @@ CREATE TABLE IF NOT EXISTS bkash_sms_inbox (
     trx_id VARCHAR(64) UNIQUE NOT NULL,
     amount_bdt INT NOT NULL,
     sender_phone VARCHAR(32),
+    sms_time VARCHAR(64),
     raw_sms TEXT NOT NULL,
     is_matched BOOLEAN NOT NULL DEFAULT FALSE,
     received_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL

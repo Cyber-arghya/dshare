@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Check, CheckCircle2, Copy, CreditCard, RefreshCw, X } from "lucide-react";
-import { API_BASE, apiFetch, getToken, User } from "@/lib/api";
+import { Check, CheckCircle2, Copy, CreditCard, RefreshCw, Upload, X } from "lucide-react";
+import { apiFetch, ensureApiBase, getToken, User } from "@/lib/api";
 
 export interface BillingPlan {
   label: string;
@@ -37,6 +37,7 @@ export function BillingModal({
   const [selectedPlanIdx, setSelectedPlanIdx] = useState(0);
   const [trxId, setTrxId] = useState("");
   const [senderPhone, setSenderPhone] = useState("");
+  const [proofFile, setProofFile] = useState<File | null>(null);
   const [copiedNum, setCopiedNum] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -61,60 +62,45 @@ export function BillingModal({
     void loadBilling();
   }, [loadBilling]);
 
-  // 0-delay SSE auto-refresh when Termux SMS webhook verifies a pending TrxID
-  useEffect(() => {
-    const token = getToken();
-    if (!token) return;
-    const ctrl = new AbortController();
-
-    fetch(`${API_BASE}/events/stream`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: ctrl.signal,
-    })
-      .then(async (res) => {
-        if (!res.body) return;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          const chunk = decoder.decode(value, { stream: true });
-          if (chunk.includes("payment_updated")) {
-            void loadBilling();
-            onUpdated();
-          }
-        }
-      })
-      .catch(() => {});
-
-    return () => ctrl.abort();
-  }, [loadBilling, onUpdated]);
-
   const activePlan = plans[selectedPlanIdx];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activePlan || !trxId.trim()) return;
+    if (!activePlan || !trxId.trim() || !senderPhone.trim()) return;
     setSubmitting(true);
     setError(null);
     setStatusMsg(null);
     try {
-      const res = await apiFetch<{ auto_matched: boolean }>("/billing/submit", {
+      const form = new FormData();
+      form.append("days", String(activePlan.days));
+      form.append("amount_bdt", String(activePlan.amount_bdt));
+      form.append("trx_id", trxId.trim());
+      form.append("sender_phone", senderPhone.trim());
+      if (proofFile) {
+        form.append("proof", proofFile);
+      }
+      const base = await ensureApiBase();
+      const token = getToken();
+      const rawRes = await fetch(`${base}/billing/submit`, {
         method: "POST",
-        body: JSON.stringify({
-          days: activePlan.days,
-          amount_bdt: activePlan.amount_bdt,
-          trx_id: trxId.trim(),
-          sender_phone: senderPhone.trim(),
-        }),
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        body: form,
       });
+      if (!rawRes.ok) {
+        const errBody = await rawRes.json().catch(() => ({ error: rawRes.statusText }));
+        throw new Error(errBody.error || `Submit failed (${rawRes.status})`);
+      }
+      const res = (await rawRes.json()) as { auto_matched: boolean };
       setTrxId("");
       setSenderPhone("");
+      setProofFile(null);
       if (res.auto_matched) {
         setStatusMsg(`Payment verified! Added +${activePlan.days} days to your vault.`);
         onUpdated();
       } else {
-        setStatusMsg("TrxID submitted! Waiting for bKash SMS confirmation (auto-activates in seconds).");
+        setStatusMsg(
+          "Payment submitted! Waiting for bKash SMS auto-verification or Admin review."
+        );
       }
       await loadBilling();
     } catch (err) {
@@ -220,12 +206,28 @@ export function BillingModal({
               />
               <input
                 type="text"
+                required
                 value={senderPhone}
                 onChange={(e) => setSenderPhone(e.target.value)}
-                placeholder="Your bKash number (optional)"
+                placeholder="Sender bKash number (01XXXXXXXXX)"
                 className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-emerald-500 focus:outline-none"
               />
             </div>
+
+            <label className="flex cursor-pointer items-center justify-between rounded-lg border border-dashed border-slate-700 bg-slate-950/70 px-3 py-2 text-slate-300 hover:border-slate-500">
+              <span className="inline-flex items-center gap-2 truncate">
+                <Upload className="h-3.5 w-3.5 text-sky-400" />
+                {proofFile
+                  ? `Screenshot: ${proofFile.name}`
+                  : "Upload bKash Screenshot Proof (optional, max 5MB)"}
+              </span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => setProofFile(e.target.files?.[0] || null)}
+              />
+            </label>
 
             {error && <p className="text-rose-400">{error}</p>}
             {statusMsg && (

@@ -1,10 +1,14 @@
 package handlers
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/dshare/private-cloud/internal/db"
+	"github.com/dshare/private-cloud/internal/gdrive"
 	"github.com/dshare/private-cloud/internal/security"
 )
 
@@ -72,6 +77,7 @@ var defaultBillingPlans = []BillingPlan{
 // BillingHandler manages bKash payment portal, Termux SMS webhook, and SSE live events.
 type BillingHandler struct {
 	Store db.Store
+	Drive gdrive.DriveClient
 	Hub   *EventHub
 }
 
@@ -87,16 +93,22 @@ func (h *BillingHandler) getPlans(r *http.Request) []BillingPlan {
 	return plans
 }
 
-func (h *BillingHandler) ensureWebhookSecret(r *http.Request) string {
+func (h *BillingHandler) ensureWebhookSecret(r *http.Request) (string, error) {
 	sec, err := h.Store.GetSetting(r.Context(), "bkash_webhook_secret")
 	if err == nil && sec != "" {
-		return sec
+		return sec, nil
 	}
-	generated, _ := security.GenerateRandomHex(16)
-	if generated != "" {
-		_ = h.Store.SetSetting(r.Context(), "bkash_webhook_secret", generated)
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		return "", err
 	}
-	return generated
+	generated, err := security.GenerateRandomHex(16)
+	if err != nil || generated == "" {
+		return "", fmt.Errorf("failed to generate webhook secret")
+	}
+	if err := h.Store.SetSetting(r.Context(), "bkash_webhook_secret", generated); err != nil {
+		return "", err
+	}
+	return generated, nil
 }
 
 // StreamEvents streams live SSE events so Admin & Billing UIs update with zero delay.
@@ -149,25 +161,128 @@ type submitBkashRequest struct {
 	SenderPhone string `json:"sender_phone"`
 }
 
-// SubmitBkashPayment submits a user's bKash TrxID and auto-verifies immediately if SMS already arrived.
+const maxProofBytes = 5 << 20 // 5 MB
+
+func (h *BillingHandler) uploadPaymentProof(r *http.Request, userID, trxID string, fileData []byte, filename, contentType string) (string, error) {
+	if h.Drive == nil {
+		return "", nil
+	}
+	folderID, err := h.Store.GetSetting(r.Context(), "payment_proofs_folder_id")
+	if err != nil || folderID == "" {
+		folderID, err = h.Drive.FindOrCreateRootFolder(r.Context(), "_Dshare_Payment_Proofs")
+		if err != nil {
+			return "", err
+		}
+		_ = h.Store.SetSetting(r.Context(), "payment_proofs_folder_id", folderID)
+	}
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == "" {
+		ext = ".jpg"
+	}
+	name := fmt.Sprintf("proof_%s_%s%s", trxID, userID[:8], ext)
+	uploadURI, err := h.Drive.InitResumableUpload(r.Context(), name, contentType, int64(len(fileData)), folderID, "")
+	if err != nil {
+		return "", err
+	}
+	putReq, err := http.NewRequestWithContext(r.Context(), http.MethodPut, uploadURI, bytes.NewReader(fileData))
+	if err != nil {
+		return "", err
+	}
+	putReq.Header.Set("Content-Type", contentType)
+	putReq.ContentLength = int64(len(fileData))
+	res, err := http.DefaultClient.Do(putReq)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return "", fmt.Errorf("proof upload failed (%d)", res.StatusCode)
+	}
+	var uploaded struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&uploaded); err != nil || uploaded.ID == "" {
+		return "", fmt.Errorf("missing uploaded proof drive id")
+	}
+	return uploaded.ID, nil
+}
+
+// SubmitBkashPayment submits a user's bKash TrxID (+ optional screenshot proof) and auto-verifies if SMS arrived.
 func (h *BillingHandler) SubmitBkashPayment(w http.ResponseWriter, r *http.Request) {
 	uid, _ := UserIDFromContext(r.Context())
 	var req submitBkashRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
+	var proofDriveFileID string
+
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(maxProofBytes + (1 << 20)); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid multipart form or file too large (max 5MB)")
+			return
+		}
+		req.Days, _ = strconv.Atoi(r.FormValue("days"))
+		req.AmountBDT, _ = strconv.Atoi(r.FormValue("amount_bdt"))
+		req.TrxID = r.FormValue("trx_id")
+		req.SenderPhone = r.FormValue("sender_phone")
+
+		trxID := strings.ToUpper(strings.TrimSpace(req.TrxID))
+		if file, hdr, err := r.FormFile("proof"); err == nil {
+			defer file.Close()
+			if hdr.Size > maxProofBytes {
+				writeError(w, http.StatusBadRequest, "screenshot proof must be 5 MB or smaller")
+				return
+			}
+			data, err := io.ReadAll(io.LimitReader(file, maxProofBytes+1))
+			if err != nil || len(data) > maxProofBytes {
+				writeError(w, http.StatusBadRequest, "failed to read screenshot proof")
+				return
+			}
+			mime := http.DetectContentType(data)
+			if mime != "image/png" && mime != "image/jpeg" && mime != "image/webp" {
+				writeError(w, http.StatusBadRequest, "proof must be a PNG, JPG, or WEBP image")
+				return
+			}
+			if trxID != "" {
+				if dfID, upErr := h.uploadPaymentProof(r, uid, trxID, data, hdr.Filename, mime); upErr == nil {
+					proofDriveFileID = dfID
+				}
+			}
+		}
+	} else {
+		if err := decodeJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
 	}
+
 	trxID := strings.ToUpper(strings.TrimSpace(req.TrxID))
 	if trxID == "" || len(trxID) < 6 {
 		writeError(w, http.StatusBadRequest, "valid bKash TrxID is required")
 		return
 	}
-	if req.Days <= 0 || req.AmountBDT <= 0 {
-		writeError(w, http.StatusBadRequest, "valid plan duration and amount are required")
+	senderPhone := strings.NewReplacer(" ", "", "-", "", "+", "").Replace(strings.TrimSpace(req.SenderPhone))
+	if strings.HasPrefix(senderPhone, "8801") && len(senderPhone) == 13 {
+		senderPhone = senderPhone[2:]
+	}
+	if len(senderPhone) != 11 || !strings.HasPrefix(senderPhone, "01") {
+		writeError(w, http.StatusBadRequest, "valid 11-digit sender bKash number (01XXXXXXXXX) is required")
 		return
 	}
 
-	p, matched, err := h.Store.SubmitBkashPayment(r.Context(), uid, req.Days, req.AmountBDT, trxID, strings.TrimSpace(req.SenderPhone))
+	// Validate plan duration & price against Admin's configured billing_plans (prevents price tampering)
+	plans := h.getPlans(r)
+	validPlan := false
+	for _, p := range plans {
+		if p.Days == req.Days && p.AmountBDT == req.AmountBDT {
+			validPlan = true
+			break
+		}
+	}
+	if !validPlan {
+		writeError(w, http.StatusBadRequest, "selected plan duration or amount does not match active plans")
+		return
+	}
+
+	p, matched, err := h.Store.SubmitBkashPayment(r.Context(), uid, req.Days, req.AmountBDT, trxID, senderPhone, proofDriveFileID)
 	if err != nil {
 		writeError(w, http.StatusConflict, "this TrxID has already been submitted or could not be saved")
 		return
@@ -182,7 +297,7 @@ func (h *BillingHandler) SubmitBkashPayment(w http.ResponseWriter, r *http.Reque
 	if matched {
 		_ = h.Store.NotifyAdmins(r.Context(), "payment_verified", "bKash Payment Auto-Verified", fmt.Sprintf("%s paid %d BDT (+%dd, TrxID %s).", email, req.AmountBDT, req.Days, trxID), "view_user", uid)
 	} else {
-		_ = h.Store.NotifyAdmins(r.Context(), "payment_pending", "bKash TrxID Submitted", fmt.Sprintf("%s submitted TrxID %s (%d BDT, waiting SMS).", email, trxID, req.AmountBDT), "mark_paid", uid)
+		_ = h.Store.NotifyAdmins(r.Context(), "payment_pending", "bKash Payment Pending Review", fmt.Sprintf("%s submitted TrxID %s from %s (%d BDT, waiting SMS/approval).", email, trxID, senderPhone, req.AmountBDT), "mark_paid", uid)
 	}
 	h.Hub.Broadcast("payment_updated")
 
@@ -194,8 +309,16 @@ func (h *BillingHandler) SubmitBkashPayment(w http.ResponseWriter, r *http.Reque
 
 // GetAdminBillingSettings returns bKash number, webhook secret, and plan prices for Admin.
 func (h *BillingHandler) GetAdminBillingSettings(w http.ResponseWriter, r *http.Request) {
-	bkashNum, _ := h.Store.GetSetting(r.Context(), "bkash_personal_number")
-	secret := h.ensureWebhookSecret(r)
+	bkashNum, err := h.Store.GetSetting(r.Context(), "bkash_personal_number")
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, "failed to load bKash settings from database")
+		return
+	}
+	secret, err := h.ensureWebhookSecret(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load or persist webhook secret")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"bkash_number":   bkashNum,
 		"webhook_secret": secret,
@@ -215,10 +338,16 @@ func (h *BillingHandler) UpdateAdminBillingSettings(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	_ = h.Store.SetSetting(r.Context(), "bkash_personal_number", strings.TrimSpace(req.BkashNumber))
+	if err := h.Store.SetSetting(r.Context(), "bkash_personal_number", strings.TrimSpace(req.BkashNumber)); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save bKash number to database")
+		return
+	}
 	if len(req.Plans) > 0 {
 		raw, _ := json.Marshal(req.Plans)
-		_ = h.Store.SetSetting(r.Context(), "billing_plans", string(raw))
+		if err := h.Store.SetSetting(r.Context(), "billing_plans", string(raw)); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to save billing plans to database")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
 }
@@ -233,10 +362,80 @@ func (h *BillingHandler) ListUserPaymentsAdmin(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, map[string]any{"payments": list})
 }
 
+// ListPendingPaymentsAdmin returns all pending bKash payments for Admin review.
+func (h *BillingHandler) ListPendingPaymentsAdmin(w http.ResponseWriter, r *http.Request) {
+	list, err := h.Store.ListPendingPayments(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load pending payments")
+		return
+	}
+	if list == nil {
+		list = []db.PendingPaymentRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"payments": list})
+}
+
+// ApprovePaymentAdmin manually approves a pending payment and activates/extends the user's account.
+func (h *BillingHandler) ApprovePaymentAdmin(w http.ResponseWriter, r *http.Request) {
+	pid := chi.URLParam(r, "id")
+	userID, err := h.Store.ApprovePayment(r.Context(), pid)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "pending payment not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to approve payment")
+		return
+	}
+	h.Hub.Broadcast("payment_updated")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "approved", "user_id": userID})
+}
+
+// RejectPaymentAdmin marks a pending payment as rejected.
+func (h *BillingHandler) RejectPaymentAdmin(w http.ResponseWriter, r *http.Request) {
+	pid := chi.URLParam(r, "id")
+	if err := h.Store.RejectPayment(r.Context(), pid); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "pending payment not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to reject payment")
+		return
+	}
+	h.Hub.Broadcast("payment_updated")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "rejected"})
+}
+
+// GetPaymentProofAdmin streams a user's uploaded bKash screenshot proof from Master Drive for Admin verification.
+func (h *BillingHandler) GetPaymentProofAdmin(w http.ResponseWriter, r *http.Request) {
+	pid := chi.URLParam(r, "id")
+	p, err := h.Store.GetPaymentByID(r.Context(), pid)
+	if err != nil || p.ProofDriveFileID == nil || *p.ProofDriveFileID == "" {
+		writeError(w, http.StatusNotFound, "payment proof not found")
+		return
+	}
+	if h.Drive == nil {
+		writeError(w, http.StatusServiceUnavailable, "drive not configured")
+		return
+	}
+	resp, err := h.Drive.OpenDownloadStream(r.Context(), *p.ProofDriveFileID, "")
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "failed to fetch proof from Drive")
+		return
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
 var (
 	reBkashAmount = regexp.MustCompile(`(?i)Tk\s*([\d,]+(?:\.\d+)?)`)
 	reBkashTrx    = regexp.MustCompile(`(?i)TrxID\s*([A-Za-z0-9]+)`)
 	reBkashSender = regexp.MustCompile(`(?i)from\s*(01\d{9})`)
+	reBkashTime   = regexp.MustCompile(`(?i)at\s+(\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2})`)
 )
 
 type bkashSMSWebhookRequest struct {
@@ -248,7 +447,11 @@ type bkashSMSWebhookRequest struct {
 
 // IngestBkashSMSWebhook receives forwarded bKash SMS from Termux:API and auto-verifies pending payments.
 func (h *BillingHandler) IngestBkashSMSWebhook(w http.ResponseWriter, r *http.Request) {
-	expected := h.ensureWebhookSecret(r)
+	expected, err := h.ensureWebhookSecret(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load webhook secret")
+		return
+	}
 	provided := strings.TrimSpace(r.Header.Get("X-Webhook-Secret"))
 	if expected == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
 		writeError(w, http.StatusUnauthorized, "invalid webhook secret")
@@ -264,6 +467,7 @@ func (h *BillingHandler) IngestBkashSMSWebhook(w http.ResponseWriter, r *http.Re
 	trxID := strings.ToUpper(strings.TrimSpace(req.TrxID))
 	amount := req.AmountBDT
 	sender := strings.TrimSpace(req.Sender)
+	var smsTime string
 
 	if req.SMS != "" {
 		if trxID == "" {
@@ -284,6 +488,9 @@ func (h *BillingHandler) IngestBkashSMSWebhook(w http.ResponseWriter, r *http.Re
 				sender = m[1]
 			}
 		}
+		if m := reBkashTime.FindStringSubmatch(req.SMS); len(m) > 1 {
+			smsTime = strings.TrimSpace(m[1])
+		}
 	}
 
 	if trxID == "" || amount <= 0 {
@@ -291,7 +498,7 @@ func (h *BillingHandler) IngestBkashSMSWebhook(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	matchedUID, err := h.Store.IngestBkashSMS(r.Context(), trxID, amount, sender, req.SMS)
+	matchedUID, err := h.Store.IngestBkashSMS(r.Context(), trxID, amount, sender, smsTime, req.SMS)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to record bKash SMS")
 		return

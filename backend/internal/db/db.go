@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -54,16 +55,34 @@ type NotificationRecord struct {
 
 // PaymentRecord tracks a subscription payment (bKash auto-verified or manual).
 type PaymentRecord struct {
-	ID          string     `json:"id"`
-	UserID      string     `json:"user_id"`
-	DaysAdded   int        `json:"days_added"`
-	AmountBDT   int        `json:"amount_bdt"`
-	Method      string     `json:"method"`
-	TrxID       *string    `json:"trx_id,omitempty"`
-	SenderPhone *string    `json:"sender_phone,omitempty"`
-	Status      string     `json:"status"`
-	VerifiedAt  *time.Time `json:"verified_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID               string     `json:"id"`
+	UserID           string     `json:"user_id"`
+	DaysAdded        int        `json:"days_added"`
+	AmountBDT        int        `json:"amount_bdt"`
+	Method           string     `json:"method"`
+	TrxID            *string    `json:"trx_id,omitempty"`
+	SenderPhone      *string    `json:"sender_phone,omitempty"`
+	ProofDriveFileID *string    `json:"proof_drive_file_id,omitempty"`
+	Status           string     `json:"status"`
+	VerifiedAt       *time.Time `json:"verified_at,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+}
+
+// PendingPaymentRecord enriches a pending payment with user email & any arrived SMS details for Admin review.
+type PendingPaymentRecord struct {
+	PaymentRecord
+	UserEmail    string  `json:"user_email"`
+	SMSAmountBDT *int    `json:"sms_amount_bdt,omitempty"`
+	SMSSender    *string `json:"sms_sender,omitempty"`
+	SMSTime      *string `json:"sms_time,omitempty"`
+}
+
+func normalizeBDPhone(p string) string {
+	s := strings.NewReplacer(" ", "", "-", "", "+", "").Replace(strings.TrimSpace(p))
+	if strings.HasPrefix(s, "8801") && len(s) == 13 {
+		return s[2:]
+	}
+	return s
 }
 
 // InviteRecord represents an invite code and its usage metadata.
@@ -222,6 +241,7 @@ type Store interface {
 	SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error
 	SetResetToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error
 	ResetPasswordByToken(ctx context.Context, tokenHash, newPasswordHash string) error
+	UpdateUserPassword(ctx context.Context, userID, newPasswordHash string) error
 	UpdateUserDetails(ctx context.Context, userID string, contactPhone, notes *string, nextPaymentAt *time.Time, billingStatus *string) error
 	MarkUserPaid(ctx context.Context, userID string, days int) error
 	ProcessBillingGraceAndSuspensions(ctx context.Context) error
@@ -231,9 +251,13 @@ type Store interface {
 	MarkNotificationRead(ctx context.Context, id, userID string) error
 	MarkAllNotificationsRead(ctx context.Context, userID string) error
 	RecordManualPayment(ctx context.Context, userID string, days, amountBDT int, noteTrx string) error
-	SubmitBkashPayment(ctx context.Context, userID string, days, amountBDT int, trxID, senderPhone string) (*PaymentRecord, bool, error)
-	IngestBkashSMS(ctx context.Context, trxID string, amountBDT int, senderPhone, rawSMS string) (string, error)
+	SubmitBkashPayment(ctx context.Context, userID string, days, amountBDT int, trxID, senderPhone, proofDriveFileID string) (*PaymentRecord, bool, error)
+	IngestBkashSMS(ctx context.Context, trxID string, amountBDT int, senderPhone, smsTime, rawSMS string) (string, error)
 	ListUserPayments(ctx context.Context, userID string) ([]PaymentRecord, error)
+	ListPendingPayments(ctx context.Context) ([]PendingPaymentRecord, error)
+	GetPaymentByID(ctx context.Context, paymentID string) (*PaymentRecord, error)
+	ApprovePayment(ctx context.Context, paymentID string) (string, error)
+	RejectPayment(ctx context.Context, paymentID string) error
 	DeleteUser(ctx context.Context, userID string) (string, error)
 	GetSystemStats(ctx context.Context) (*SystemStats, error)
 	ListFiles(ctx context.Context, userID string, parentFolderID *string) ([]FileRecord, error)
@@ -410,8 +434,8 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 
 	var u User
 	err = tx.QueryRow(ctx,
-		`INSERT INTO users (email, password_hash, role, drive_root_folder_id, storage_quota_bytes, invited_by)
-		 VALUES ($1, $2, 'user', $3, $4, $5)
+		`INSERT INTO users (email, password_hash, role, drive_root_folder_id, storage_quota_bytes, invited_by, billing_status, next_payment_at)
+		 VALUES ($1, $2, 'user', $3, $4, $5, 'active', TIMEZONE('utc', NOW()) + INTERVAL '30 days')
 		 RETURNING id, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, created_at`,
 		email, passwordHash, driveRootFolderID, quotaBytes, createdBy,
 	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.CreatedAt)
@@ -643,6 +667,11 @@ func (s *PgStore) ResetPasswordByToken(ctx context.Context, tokenHash, newPasswo
 	return nil
 }
 
+func (s *PgStore) UpdateUserPassword(ctx context.Context, userID, newPasswordHash string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE users SET password_hash = $1 WHERE id = $2`, newPasswordHash, userID)
+	return err
+}
+
 func (s *PgStore) DeleteInvite(ctx context.Context, code string, modIDFilter *string) error {
 	var tag int64
 	var err error
@@ -702,37 +731,12 @@ func (s *PgStore) MarkUserPaid(ctx context.Context, userID string, days int) err
 }
 
 func (s *PgStore) ProcessBillingGraceAndSuspensions(ctx context.Context) error {
-	// 1. Move overdue active users into 7-day grace period and notify them
-	rows, err := s.pool.Query(ctx,
-		`UPDATE users
-		 SET billing_status = 'grace'
-		 WHERE billing_status = 'active' AND next_payment_at IS NOT NULL AND next_payment_at < TIMEZONE('utc', NOW())
-		 RETURNING id, email`,
-	)
-	if err == nil {
-		var graceUsers [][2]string
-		for rows.Next() {
-			var id, email string
-			if rows.Scan(&id, &email) == nil {
-				graceUsers = append(graceUsers, [2]string{id, email})
-			}
-		}
-		rows.Close()
-		for _, gu := range graceUsers {
-			_, _ = s.pool.Exec(ctx,
-				`INSERT INTO notifications (user_id, type, title, message, action_type, action_ref_id)
-				 VALUES ($1, 'payment_due', 'Payment Overdue (7-Day Grace)', 'Your storage subscription is overdue. Pay within 7 days to avoid automatic suspension.', 'none', $1)`,
-				gu[0],
-			)
-			_ = s.NotifyAdmins(ctx, "user_grace", "User Entered Grace Period", gu[1]+" payment is overdue (7-day grace started).", "mark_paid", gu[0])
-		}
-	}
-
-	// 2. Auto-suspend users past 7-day grace period
+	// Auto-suspend non-admin active users whose 30-day free trial or paid period has expired
 	sRows, err := s.pool.Query(ctx,
 		`UPDATE users
 		 SET billing_status = 'suspended_unpaid', is_active = FALSE
-		 WHERE billing_status = 'grace' AND next_payment_at IS NOT NULL AND next_payment_at + INTERVAL '7 days' < TIMEZONE('utc', NOW())
+		 WHERE role <> 'admin' AND billing_status IN ('active', 'grace')
+		   AND next_payment_at IS NOT NULL AND next_payment_at < TIMEZONE('utc', NOW())
 		 RETURNING id, email`,
 	)
 	if err == nil {
@@ -745,7 +749,7 @@ func (s *PgStore) ProcessBillingGraceAndSuspensions(ctx context.Context) error {
 		}
 		sRows.Close()
 		for _, su := range suspUsers {
-			_ = s.NotifyAdmins(ctx, "user_auto_suspended", "User Auto-Suspended (Unpaid)", su[1]+" was automatically suspended after 7-day grace period.", "mark_paid", su[0])
+			_ = s.NotifyAdmins(ctx, "user_auto_suspended", "User Auto-Suspended (Unpaid)", su[1]+" was automatically suspended because their 30-day cycle expired.", "mark_paid", su[0])
 		}
 	}
 	return nil
@@ -1548,37 +1552,43 @@ func (s *PgStore) RecordManualPayment(ctx context.Context, userID string, days, 
 	return err
 }
 
-func (s *PgStore) SubmitBkashPayment(ctx context.Context, userID string, days, amountBDT int, trxID, senderPhone string) (*PaymentRecord, bool, error) {
+func (s *PgStore) SubmitBkashPayment(ctx context.Context, userID string, days, amountBDT int, trxID, senderPhone, proofDriveFileID string) (*PaymentRecord, bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, false, err
 	}
 	defer tx.Rollback(ctx)
 
+	normSender := normalizeBDPhone(senderPhone)
 	var p PaymentRecord
 	var smsID string
 	var smsAmount int
+	var smsSender *string
 	smsErr := tx.QueryRow(ctx,
-		`SELECT id, amount_bdt FROM bkash_sms_inbox WHERE trx_id = $1 AND is_matched = FALSE FOR UPDATE`,
+		`SELECT id, amount_bdt, sender_phone FROM bkash_sms_inbox WHERE trx_id = $1 AND is_matched = FALSE FOR UPDATE`,
 		trxID,
-	).Scan(&smsID, &smsAmount)
+	).Scan(&smsID, &smsAmount, &smsSender)
 
-	matched := smsErr == nil && smsAmount >= amountBDT
+	senderMatches := smsErr == nil && (smsSender == nil || *smsSender == "" || normSender == "" || normalizeBDPhone(*smsSender) == normSender)
+	matched := smsErr == nil && smsAmount >= amountBDT && senderMatches
 	status := "pending"
 	if matched {
 		status = "verified"
 	}
 
-	var sp *string
-	if senderPhone != "" {
-		sp = &senderPhone
+	var sp, pf *string
+	if normSender != "" {
+		sp = &normSender
+	}
+	if proofDriveFileID != "" {
+		pf = &proofDriveFileID
 	}
 	err = tx.QueryRow(ctx,
-		`INSERT INTO payments (user_id, days_added, amount_bdt, method, trx_id, sender_phone, status, verified_at)
-		 VALUES ($1, $2, $3, 'bkash', $4, $5, $6, CASE WHEN $6 = 'verified' THEN TIMEZONE('utc', NOW()) ELSE NULL END)
-		 RETURNING id, user_id, days_added, amount_bdt, method, trx_id, sender_phone, status, verified_at, created_at`,
-		userID, days, amountBDT, trxID, sp, status,
-	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.Method, &p.TrxID, &p.SenderPhone, &p.Status, &p.VerifiedAt, &p.CreatedAt)
+		`INSERT INTO payments (user_id, days_added, amount_bdt, method, trx_id, sender_phone, proof_drive_file_id, status, verified_at)
+		 VALUES ($1, $2, $3, 'bkash', $4, $5, $6, $7, CASE WHEN $7 = 'verified' THEN TIMEZONE('utc', NOW()) ELSE NULL END)
+		 RETURNING id, user_id, days_added, amount_bdt, method, trx_id, sender_phone, proof_drive_file_id, status, verified_at, created_at`,
+		userID, days, amountBDT, trxID, sp, pf, status,
+	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.Method, &p.TrxID, &p.SenderPhone, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1601,22 +1611,26 @@ func (s *PgStore) SubmitBkashPayment(ctx context.Context, userID string, days, a
 	return &p, matched, nil
 }
 
-func (s *PgStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT int, senderPhone, rawSMS string) (string, error) {
+func (s *PgStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT int, senderPhone, smsTime, rawSMS string) (string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback(ctx)
 
-	var sp *string
-	if senderPhone != "" {
-		sp = &senderPhone
+	normSender := normalizeBDPhone(senderPhone)
+	var sp, st *string
+	if normSender != "" {
+		sp = &normSender
+	}
+	if smsTime != "" {
+		st = &smsTime
 	}
 	_, err = tx.Exec(ctx,
-		`INSERT INTO bkash_sms_inbox (trx_id, amount_bdt, sender_phone, raw_sms)
-		 VALUES ($1, $2, $3, $4)
+		`INSERT INTO bkash_sms_inbox (trx_id, amount_bdt, sender_phone, sms_time, raw_sms)
+		 VALUES ($1, $2, $3, $4, $5)
 		 ON CONFLICT (trx_id) DO NOTHING`,
-		trxID, amountBDT, sp, rawSMS,
+		trxID, amountBDT, sp, st, rawSMS,
 	)
 	if err != nil {
 		return "", err
@@ -1624,13 +1638,15 @@ func (s *PgStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT in
 
 	var payID, userID string
 	var days, reqAmount int
+	var pSender *string
 	pErr := tx.QueryRow(ctx,
-		`SELECT id, user_id, days_added, amount_bdt
+		`SELECT id, user_id, days_added, amount_bdt, sender_phone
 		 FROM payments
 		 WHERE trx_id = $1 AND status = 'pending' FOR UPDATE`,
 		trxID,
-	).Scan(&payID, &userID, &days, &reqAmount)
-	if pErr == nil && amountBDT >= reqAmount {
+	).Scan(&payID, &userID, &days, &reqAmount, &pSender)
+	senderMatches := pErr == nil && (pSender == nil || *pSender == "" || normSender == "" || normalizeBDPhone(*pSender) == normSender)
+	if pErr == nil && amountBDT >= reqAmount && senderMatches {
 		_, _ = tx.Exec(ctx, `UPDATE payments SET status = 'verified', verified_at = TIMEZONE('utc', NOW()) WHERE id = $1`, payID)
 		_, _ = tx.Exec(ctx, `UPDATE bkash_sms_inbox SET is_matched = TRUE WHERE trx_id = $1`, trxID)
 		_, _ = tx.Exec(ctx,
@@ -1655,7 +1671,7 @@ func (s *PgStore) IngestBkashSMS(ctx context.Context, trxID string, amountBDT in
 
 func (s *PgStore) ListUserPayments(ctx context.Context, userID string) ([]PaymentRecord, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, user_id, days_added, amount_bdt, method, trx_id, sender_phone, status, verified_at, created_at
+		`SELECT id, user_id, days_added, amount_bdt, method, trx_id, sender_phone, proof_drive_file_id, status, verified_at, created_at
 		 FROM payments WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30`,
 		userID,
 	)
@@ -1667,10 +1683,109 @@ func (s *PgStore) ListUserPayments(ctx context.Context, userID string) ([]Paymen
 	var list []PaymentRecord
 	for rows.Next() {
 		var p PaymentRecord
-		if err := rows.Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.Method, &p.TrxID, &p.SenderPhone, &p.Status, &p.VerifiedAt, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.Method, &p.TrxID, &p.SenderPhone, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		list = append(list, p)
 	}
 	return list, rows.Err()
+}
+
+func (s *PgStore) ListPendingPayments(ctx context.Context) ([]PendingPaymentRecord, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT p.id, p.user_id, p.days_added, p.amount_bdt, p.method, p.trx_id, p.sender_phone, p.proof_drive_file_id, p.status, p.verified_at, p.created_at,
+		        u.email, sms.amount_bdt, sms.sender_phone, sms.sms_time
+		 FROM payments p
+		 JOIN users u ON u.id = p.user_id
+		 LEFT JOIN bkash_sms_inbox sms ON sms.trx_id = p.trx_id
+		 WHERE p.status = 'pending'
+		 ORDER BY p.created_at DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []PendingPaymentRecord
+	for rows.Next() {
+		var item PendingPaymentRecord
+		if err := rows.Scan(
+			&item.ID, &item.UserID, &item.DaysAdded, &item.AmountBDT, &item.Method, &item.TrxID,
+			&item.SenderPhone, &item.ProofDriveFileID, &item.Status, &item.VerifiedAt, &item.CreatedAt,
+			&item.UserEmail, &item.SMSAmountBDT, &item.SMSSender, &item.SMSTime,
+		); err != nil {
+			return nil, err
+		}
+		list = append(list, item)
+	}
+	return list, rows.Err()
+}
+
+func (s *PgStore) GetPaymentByID(ctx context.Context, paymentID string) (*PaymentRecord, error) {
+	var p PaymentRecord
+	err := s.pool.QueryRow(ctx,
+		`SELECT id, user_id, days_added, amount_bdt, method, trx_id, sender_phone, proof_drive_file_id, status, verified_at, created_at
+		 FROM payments WHERE id = $1`,
+		paymentID,
+	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.Method, &p.TrxID, &p.SenderPhone, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (s *PgStore) ApprovePayment(ctx context.Context, paymentID string) (string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+
+	var userID string
+	var days int
+	var trx *string
+	err = tx.QueryRow(ctx,
+		`UPDATE payments
+		 SET status = 'verified', verified_at = TIMEZONE('utc', NOW())
+		 WHERE id = $1 AND status = 'pending'
+		 RETURNING user_id, days_added, trx_id`,
+		paymentID,
+	).Scan(&userID, &days, &trx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if trx != nil && *trx != "" {
+		_, _ = tx.Exec(ctx, `UPDATE bkash_sms_inbox SET is_matched = TRUE WHERE trx_id = $1`, *trx)
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE users
+		 SET billing_status = 'active',
+		     is_active = TRUE,
+		     next_payment_at = GREATEST(COALESCE(next_payment_at, TIMEZONE('utc', NOW())), TIMEZONE('utc', NOW())) + ($1 || ' days')::INTERVAL
+		 WHERE id = $2`,
+		fmt.Sprintf("%d", days), userID,
+	); err != nil {
+		return "", err
+	}
+	return userID, tx.Commit(ctx)
+}
+
+func (s *PgStore) RejectPayment(ctx context.Context, paymentID string) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE payments SET status = 'rejected' WHERE id = $1 AND status = 'pending'`,
+		paymentID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

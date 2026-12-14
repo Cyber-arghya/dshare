@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Bell, Check, CheckCheck, CreditCard, ExternalLink } from "lucide-react";
+import { Bell, Check, CheckCheck, CreditCard, ExternalLink, RefreshCw } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 
 export interface NotificationItem {
@@ -40,8 +40,6 @@ export function NotificationBell({
 
   useEffect(() => {
     void loadNotifications();
-    const timer = setInterval(() => void loadNotifications(), 60000);
-    return () => clearInterval(timer);
   }, [loadNotifications]);
 
   useEffect(() => {
@@ -103,15 +101,25 @@ export function NotificationBell({
             <span className="text-xs font-semibold text-slate-100">
               Notifications ({unreadCount} unread)
             </span>
-            {unreadCount > 0 && (
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => void markAllRead()}
-                className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
+                onClick={() => void loadNotifications()}
+                title="Refresh notifications"
+                className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200"
               >
-                <CheckCheck className="h-3.5 w-3.5" /> Mark all read
+                <RefreshCw className="h-3 w-3" /> Refresh
               </button>
-            )}
+              {unreadCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void markAllRead()}
+                  className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
+                >
+                  <CheckCheck className="h-3.5 w-3.5" /> Mark all read
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="max-h-80 divide-y divide-slate-800 overflow-y-auto">

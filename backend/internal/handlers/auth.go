@@ -287,7 +287,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid email or password")
 		return
 	}
-	if !user.IsActive {
+	if !user.IsActive && user.BillingStatus != "suspended_unpaid" {
 		writeError(w, http.StatusForbidden, "account is suspended")
 		return
 	}
@@ -313,7 +313,7 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
-	if !user.IsActive {
+	if !user.IsActive && user.BillingStatus != "suspended_unpaid" {
 		writeError(w, http.StatusForbidden, "account is suspended")
 		return
 	}
@@ -356,6 +356,81 @@ func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "password_reset"})
+}
+
+type changePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+// ChangePassword lets an authenticated user change their own password.
+func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	uid, ok := UserIDFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req changePasswordRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.CurrentPassword == "" {
+		writeError(w, http.StatusBadRequest, "current password is required")
+		return
+	}
+	user, err := h.Store.GetUserByID(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	verified, err := security.VerifyPassword(req.CurrentPassword, user.PasswordHash)
+	if err != nil || !verified {
+		writeError(w, http.StatusUnauthorized, "current password is incorrect")
+		return
+	}
+	newHash, err := security.HashPassword(req.NewPassword)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := h.Store.UpdateUserPassword(r.Context(), uid, newHash); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update password")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "password_changed"})
+}
+
+type forgotPasswordRequest struct {
+	Email string `json:"email"`
+}
+
+// ForgotPasswordRequest notifies Admins when a user forgets their password so an Admin can send a 1-time reset link.
+func (h *AuthHandler) ForgotPasswordRequest(w http.ResponseWriter, r *http.Request) {
+	var req forgotPasswordRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" || !strings.Contains(email, "@") {
+		writeError(w, http.StatusBadRequest, "valid email is required")
+		return
+	}
+	if user, err := h.Store.GetUserByEmail(r.Context(), email); err == nil && user != nil {
+		_ = h.Store.NotifyAdmins(
+			r.Context(),
+			"password_reset_request",
+			"Password Reset Request",
+			email+" requested a 1-time password reset link.",
+			"reset_pw",
+			user.ID,
+		)
+	}
+	// Always return success to prevent email enumeration
+	writeJSON(w, http.StatusOK, map[string]string{
+		"message": "If that account exists, a password reset request has been sent to the Admin.",
+	})
 }
 
 func (h *AuthHandler) resolveGoogleCreds(ctx context.Context) (string, string, error) {
@@ -536,7 +611,7 @@ func (h *AuthHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !user.IsActive {
+	if !user.IsActive && user.BillingStatus != "suspended_unpaid" {
 		renderLoginResultHTML(w, http.StatusForbidden, "Account Suspended", "Your Dshare account has been suspended by an administrator.")
 		return
 	}

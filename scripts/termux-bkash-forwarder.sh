@@ -13,7 +13,7 @@ termux-wake-lock 2>/dev/null || true
 echo "[Dshare] bKash SMS forwarder started -> $API_URL/webhooks/bkash-sms (every ${POLL_SECONDS}s)"
 
 while true; do
-  SMS_JSON=$(termux-sms-list -l 15 -t inbox 2>/dev/null)
+  SMS_JSON=$(termux-sms-list -l 100 -t inbox 2>/dev/null)
   if [ -n "$SMS_JSON" ]; then
     echo "$SMS_JSON" | jq -c '.[] | select((.number // "" | ascii_downcase | contains("bkash")) or ((.body // "") | test("TrxID"; "i") and test("Tk"; "i")))' | while read -r msg; do
       MSG_ID=$(echo "$msg" | jq -r '._id // .received // ""')

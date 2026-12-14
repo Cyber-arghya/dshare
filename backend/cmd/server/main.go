@@ -61,6 +61,7 @@ func main() {
 	}
 	billingHandler := &handlers.BillingHandler{
 		Store: store,
+		Drive: driveClient,
 		Hub:   eventHub,
 	}
 
@@ -112,6 +113,7 @@ func main() {
 	r.Post("/auth/register", authHandler.Register)
 	r.Post("/auth/login", authHandler.Login)
 	r.Post("/auth/reset-password", authHandler.ResetPassword)
+	r.Post("/auth/forgot-password", authHandler.ForgotPasswordRequest)
 	r.Get("/auth/google/login", authHandler.GoogleLogin)
 	r.Get("/auth/google/callback", authHandler.GoogleCallback)
 	r.Get("/s/{token}", shareHandler.GetShareInfo)
@@ -130,6 +132,7 @@ func main() {
 		r.Use(handlers.RequireAuth(cfg.JWTSecret, store))
 
 		r.Get("/auth/me", authHandler.Me)
+		r.Post("/auth/change-password", authHandler.ChangePassword)
 		r.Get("/billing/config", billingHandler.GetUserBilling)
 		r.Post("/billing/submit", billingHandler.SubmitBkashPayment)
 		r.Get("/events/stream", billingHandler.StreamEvents)
@@ -198,6 +201,10 @@ func main() {
 			r.Post("/admin/users/{id}/reset-link", adminHandler.CreateResetLink)
 			r.Post("/admin/users/{id}/mark-paid", adminHandler.MarkUserPaid)
 			r.Get("/admin/users/{id}/payments", billingHandler.ListUserPaymentsAdmin)
+			r.Get("/admin/payments/pending", billingHandler.ListPendingPaymentsAdmin)
+			r.Post("/admin/payments/{id}/approve", billingHandler.ApprovePaymentAdmin)
+			r.Post("/admin/payments/{id}/reject", billingHandler.RejectPaymentAdmin)
+			r.Get("/admin/payments/{id}/proof", billingHandler.GetPaymentProofAdmin)
 			r.Get("/admin/billing-settings", billingHandler.GetAdminBillingSettings)
 			r.Put("/admin/billing-settings", billingHandler.UpdateAdminBillingSettings)
 		})
