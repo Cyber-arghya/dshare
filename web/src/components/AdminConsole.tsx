@@ -31,9 +31,15 @@ interface BillingPlan {
 interface PaymentRecord {
   id: string;
   amount_bdt: number;
+  sent_amount_bdt?: number;
   days_added: number;
   trx_id: string;
   sender_phone?: string | null;
+  payment_time?: string | null;
+  payment_type?: string;
+  coupon_code?: string | null;
+  discount_bdt?: number;
+  approved_by?: string | null;
   proof_drive_file_id?: string | null;
   method: string;
   status: string;
@@ -115,6 +121,7 @@ export function AdminConsole({
   const [modalBillingStatus, setModalBillingStatus] = useState("free");
   const [savingModal, setSavingModal] = useState(false);
   const [modalPayments, setModalPayments] = useState<PaymentRecord[]>([]);
+  const [modalTab, setModalTab] = useState<"settings" | "payments">("settings");
 
   // Admin bKash & Termux Billing Settings state
   const [bkashNumber, setBkashNumber] = useState("");
@@ -148,6 +155,7 @@ export function AdminConsole({
 
   const openManageModal = (u: AdminUser) => {
     setManagedUser(u);
+    setModalTab("settings");
     syncModalFields(u);
     void loadUserPayments(u.id);
   };
@@ -1180,6 +1188,119 @@ export function AdminConsole({
               </button>
             </div>
 
+            {/* Modal Tabs: Account Settings | Payment Details */}
+            <div className="grid grid-cols-2 gap-1 border-b border-slate-800 bg-slate-950/60 px-5 py-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setModalTab("settings")}
+                className={`rounded-lg py-1.5 font-semibold transition ${
+                  modalTab === "settings"
+                    ? "bg-sky-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Account Settings
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab("payments")}
+                className={`rounded-lg py-1.5 font-semibold transition ${
+                  modalTab === "payments"
+                    ? "bg-emerald-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Payment Details ({modalPayments.length})
+              </button>
+            </div>
+
+            {modalTab === "payments" ? (
+              <div className="flex-1 space-y-3 overflow-y-auto p-5 text-xs">
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">
+                    <p className="text-[11px] text-slate-400">Wallet</p>
+                    <p className="mt-0.5 text-sm font-bold text-sky-300">
+                      ৳{managedUser.wallet_balance_bdt ?? 0}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">
+                    <p className="text-[11px] text-slate-400">Lifetime Paid</p>
+                    <p className="mt-0.5 text-sm font-bold text-emerald-300">
+                      ৳{managedUser.lifetime_paid_bdt ?? 0}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">
+                    <p className="text-[11px] text-slate-400">Records</p>
+                    <p className="mt-0.5 text-sm font-bold text-slate-100">
+                      {modalPayments.length}
+                    </p>
+                  </div>
+                </div>
+
+                {modalPayments.length === 0 ? (
+                  <p className="p-6 text-center text-slate-500">No payment transactions yet.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {modalPayments.map((p) => {
+                      const amt = p.sent_amount_bdt || p.amount_bdt || 0;
+                      return (
+                        <div
+                          key={p.id}
+                          className="rounded-xl border border-slate-800 bg-slate-950 p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-emerald-300">৳{amt}</span>
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">
+                                {p.days_added > 0 ? `Sub +${p.days_added}d` : "Wallet Deposit"}
+                              </span>
+                              {p.trx_id && (
+                                <code className="rounded bg-slate-900 px-1.5 py-0.5 text-sky-300">
+                                  {p.trx_id}
+                                </code>
+                              )}
+                              {p.coupon_code && (
+                                <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                                  {p.coupon_code} (-৳{p.discount_bdt ?? 0})
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                                p.status === "verified"
+                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  : p.status === "rejected"
+                                    ? "bg-rose-500/15 text-rose-300"
+                                    : "bg-amber-500/20 text-amber-300"
+                              }`}
+                            >
+                              {p.status}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                            <span>
+                              {p.method}
+                              {p.sender_phone ? ` · From ${p.sender_phone}` : ""}
+                              {p.approved_by ? ` · By ${p.approved_by}` : ""} ·{" "}
+                              {new Date(p.created_at).toLocaleString()}
+                            </span>
+                            {p.proof_drive_file_id && (
+                              <button
+                                type="button"
+                                onClick={() => void handleViewProof(p.id)}
+                                className="rounded border border-sky-500/40 px-2 py-0.5 text-sky-300 hover:bg-sky-500/10"
+                              >
+                                View Proof
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
             <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
@@ -1296,7 +1417,10 @@ export function AdminConsole({
                         className="flex items-center justify-between text-[11px] text-slate-300"
                       >
                         <span>
-                          {p.amount_bdt > 0 ? `${p.amount_bdt} BDT · ` : ""}+{p.days_added}d ·{" "}
+                          {(p.sent_amount_bdt || p.amount_bdt) > 0
+                            ? `৳${p.sent_amount_bdt || p.amount_bdt} · `
+                            : ""}
+                          {p.days_added > 0 ? `+${p.days_added}d` : "Wallet"} ·{" "}
                           <code className="text-sky-300">{p.trx_id}</code> ({p.method})
                         </span>
                         <span
@@ -1382,6 +1506,7 @@ export function AdminConsole({
                 </div>
               )}
             </div>
+            )}
 
             <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
               <button
