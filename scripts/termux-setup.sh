@@ -58,10 +58,10 @@ fi
 echo "[4/5] Downloading latest forwarder script..."
 SCRIPT_PATH="$HOME/termux-bkash-forwarder.sh"
 if ! curl -fsSL --retry 3 --max-time 15 \
-  "https://raw.githubusercontent.com/Cyber-arghya/dshare/main/scripts/termux-bkash-forwarder.sh" \
+  "$API_URL/scripts/termux-bkash-forwarder.sh" \
   -o "${SCRIPT_PATH}.tmp"; then
   rm -f "${SCRIPT_PATH}.tmp"
-  echo "Error: Failed to download forwarder script from GitHub."
+  echo "Error: Failed to download forwarder script from $API_URL."
   exit 1
 fi
 mv "${SCRIPT_PATH}.tmp" "$SCRIPT_PATH"

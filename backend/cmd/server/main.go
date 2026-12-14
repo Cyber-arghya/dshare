@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -102,6 +103,29 @@ func main() {
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	// Serve Termux helper scripts directly so private GitHub repos don't 404
+	r.Get("/scripts/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := chi.URLParam(r, "name")
+		allowed := map[string]bool{
+			"termux-setup.sh":           true,
+			"termux-bkash-forwarder.sh": true,
+			"termux-ssh-info.sh":        true,
+		}
+		if !allowed[name] {
+			http.NotFound(w, r)
+			return
+		}
+		for _, dir := range []string{"scripts", filepath.Join("..", "scripts")} {
+			if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				_, _ = w.Write(data)
+				return
+			}
+		}
+		http.NotFound(w, r)
 	})
 
 	// Public setup, auth & share endpoints
