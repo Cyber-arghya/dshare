@@ -169,6 +169,12 @@ func (m *mockStore) DeleteCoupon(ctx context.Context, id string) error {
 func (m *mockStore) GetAdminFinanceSummary(ctx context.Context, statusFilter string) (*db.FinanceSummary, error) {
 	return &db.FinanceSummary{}, nil
 }
+func (m *mockStore) TransferWalletBalance(ctx context.Context, senderID, targetUIDOrEmail string, amountBDT int, note string) (*db.WalletTransferRecord, error) {
+	return &db.WalletTransferRecord{ID: "tr-1", AmountBDT: amountBDT}, nil
+}
+func (m *mockStore) ListUserTransfers(ctx context.Context, userID string) ([]db.WalletTransferRecord, error) {
+	return nil, nil
+}
 func (m *mockStore) SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error {
 	return nil
 }

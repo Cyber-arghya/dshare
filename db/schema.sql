@@ -11,8 +11,11 @@ CREATE TABLE IF NOT EXISTS system_settings (
 );
 
 -- 2. USERS TABLE
+CREATE SEQUENCE IF NOT EXISTS user_uid_seq START 1001;
+
 CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    uid_code VARCHAR(32) UNIQUE NOT NULL DEFAULT ('DS-' || nextval('user_uid_seq')::TEXT),
     email VARCHAR(255) UNIQUE NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
     role VARCHAR(50) NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'moderator', 'user')),
@@ -166,6 +169,19 @@ CREATE TABLE IF NOT EXISTS bkash_sms_inbox (
 
 CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_payments_trx ON payments(trx_id);
+
+-- 11. USER-TO-USER WALLET TRANSFERS TABLE
+CREATE TABLE IF NOT EXISTS wallet_transfers (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    receiver_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    amount_bdt INT NOT NULL CHECK (amount_bdt > 0),
+    note VARCHAR(255),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_wallet_transfers_sender ON wallet_transfers(sender_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_wallet_transfers_receiver ON wallet_transfers(receiver_id, created_at DESC);
 
 -- 10. DISCOUNT COUPONS TABLE
 CREATE TABLE IF NOT EXISTS coupons (

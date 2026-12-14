@@ -162,6 +162,8 @@ func main() {
 		r.Post("/billing/pay-wallet", billingHandler.PayWithWallet)
 		r.Post("/billing/subscribe", billingHandler.SubscribeWithWallet)
 		r.Post("/billing/coupon/preview", billingHandler.PreviewCoupon)
+		r.Post("/billing/transfer", billingHandler.TransferWalletBalance)
+		r.Get("/billing/transfers", billingHandler.ListUserTransfers)
 		r.Get("/events/stream", billingHandler.StreamEvents)
 		r.Get("/notifications", adminHandler.ListNotifications)
 		r.Post("/notifications/read-all", adminHandler.MarkAllNotificationsRead)

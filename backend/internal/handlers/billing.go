@@ -345,6 +345,43 @@ func (h *BillingHandler) DeleteCouponAdmin(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
+type transferBalanceRequest struct {
+	ToUID     string `json:"to_uid"`
+	AmountBDT int    `json:"amount_bdt"`
+	Note      string `json:"note"`
+}
+
+// TransferWalletBalance transfers wallet BDT from the authenticated user to another user by UID or email.
+func (h *BillingHandler) TransferWalletBalance(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	var req transferBalanceRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	tr, err := h.Store.TransferWalletBalance(r.Context(), uid, req.ToUID, req.AmountBDT, req.Note)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.Hub.Broadcast("payment_updated")
+	writeJSON(w, http.StatusCreated, map[string]any{"transfer": tr})
+}
+
+// ListUserTransfers returns sent and received wallet transfers for the authenticated user.
+func (h *BillingHandler) ListUserTransfers(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	list, err := h.Store.ListUserTransfers(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load transfers")
+		return
+	}
+	if list == nil {
+		list = []db.WalletTransferRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"transfers": list})
+}
+
 type submitBkashRequest struct {
 	Days          int    `json:"days"`
 	AmountBDT     int    `json:"amount_bdt"`

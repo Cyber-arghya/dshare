@@ -22,6 +22,7 @@ export async function ensureApiBase(): Promise<string> {
 
 export interface User {
   id: string;
+  uid_code?: string;
   email: string;
   role: "admin" | "moderator" | "user";
   can_oauth_migrate?: boolean;

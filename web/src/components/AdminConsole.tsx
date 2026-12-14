@@ -454,7 +454,11 @@ export function AdminConsole({
     if (statusFilter === "active" && !u.is_active) return false;
     if (statusFilter === "suspended" && u.is_active) return false;
     if (userSearch.trim()) {
-      return u.email.toLowerCase().includes(userSearch.trim().toLowerCase());
+      const q = userSearch.trim().toLowerCase();
+      return (
+        u.email.toLowerCase().includes(q) ||
+        Boolean(u.uid_code?.toLowerCase().includes(q))
+      );
     }
     return true;
   });
@@ -611,7 +615,7 @@ export function AdminConsole({
                 type="text"
                 value={userSearch}
                 onChange={(e) => setUserSearch(e.target.value)}
-                placeholder="Search email..."
+                placeholder="Search email or UID..."
                 className="rounded-lg border border-slate-700 bg-slate-950 py-1 pl-8 pr-2.5 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
               />
             </div>
@@ -649,6 +653,11 @@ export function AdminConsole({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-slate-100">{u.email}</span>
+                    {u.uid_code && (
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                        {u.uid_code}
+                      </span>
+                    )}
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
                         u.role === "admin"
