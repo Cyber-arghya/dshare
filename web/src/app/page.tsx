@@ -473,24 +473,74 @@ export default function HomePage() {
       }}
     >
       <main className="flex min-h-screen w-full flex-col gap-3 p-2.5 sm:p-4">
-      {/* Header with integrated Quota Bar */}
+      {/* Header with integrated Quota Bar (Mobile-first) */}
       <header className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <div className="rounded-xl bg-sky-500/10 p-2 text-sky-400">
-              <HardDrive className="h-5 w-5" />
+        <div className="flex flex-col gap-2.5 px-3 py-2.5 sm:px-4 sm:py-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="shrink-0 rounded-xl bg-sky-500/10 p-2 text-sky-400">
+                <HardDrive className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="truncate text-sm font-bold text-slate-100 sm:text-base">
+                  Dshare Private Vault
+                </h1>
+                <p className="truncate text-[11px] text-slate-400 sm:text-xs">
+                  {user.email} · {formatBytes(user.storage_used_bytes)} /{" "}
+                  {formatBytes(user.storage_quota_bytes)} ({usedPercent}%)
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h1 className="text-sm font-bold text-slate-100 sm:text-base">Dshare Private Vault</h1>
-              <p className="truncate text-[11px] text-slate-400 sm:text-xs">
-                {user.email} · {formatBytes(user.storage_used_bytes)} /{" "}
-                {formatBytes(user.storage_quota_bytes)} ({usedPercent}%)
-              </p>
+
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <NotificationBell
+                isAdmin={user.role === "admin"}
+                onOpenAdmin={() => switchTab("admin")}
+                onActionDone={() => void refreshProfile()}
+              />
+
+              {user.role !== "admin" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBillingSubTab("add_balance");
+                    switchTab("payments");
+                  }}
+                  title="Click to Add Balance via bKash"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
+                >
+                  <Wallet className="h-3.5 w-3.5" />
+                  <span>৳{user.wallet_balance_bdt ?? 0}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPwMsg(null);
+                  setPwErr(null);
+                  setShowChangePW(true);
+                }}
+                title="Change Password"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 p-2 text-xs font-medium text-slate-300 hover:bg-slate-800 sm:px-2.5 sm:py-1.5"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Password</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Sign Out"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 p-2 text-xs font-medium text-slate-300 hover:bg-slate-800 sm:px-3 sm:py-1.5"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Sign Out</span>
+              </button>
             </div>
           </div>
 
-          <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
-            <div className="flex flex-1 overflow-x-auto rounded-lg border border-slate-700 bg-slate-950 p-0.5 sm:flex-initial">
+          <div className="flex w-full overflow-x-auto rounded-lg border border-slate-700 bg-slate-950 p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               <button
                 type="button"
                 onClick={() => switchTab("vault")}
@@ -597,51 +647,6 @@ export default function HomePage() {
                   <Shield className="h-3.5 w-3.5" /> {user.role === "admin" ? "Admin" : "Mod"}
                 </button>
               )}
-            </div>
-
-            <NotificationBell
-              isAdmin={user.role === "admin"}
-              onOpenAdmin={() => switchTab("admin")}
-              onActionDone={() => void refreshProfile()}
-            />
-
-            {user.role !== "admin" && (
-              <button
-                type="button"
-                onClick={() => {
-                  setBillingSubTab("add_balance");
-                  switchTab("payments");
-                }}
-                title="Click to Add Balance via bKash"
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
-              >
-                <Wallet className="h-3.5 w-3.5" />
-                <span>৳{user.wallet_balance_bdt ?? 0}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                setPwMsg(null);
-                setPwErr(null);
-                setShowChangePW(true);
-              }}
-              title="Change Password"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Password</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Sign Out</span>
-            </button>
           </div>
         </div>
 
