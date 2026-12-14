@@ -139,7 +139,7 @@ func (h *BillingHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// GetUserBilling returns bKash number, plans, and the current user's payment history.
+// GetUserBilling returns bKash number, plans, wallet balance, and the current user's payment history.
 func (h *BillingHandler) GetUserBilling(w http.ResponseWriter, r *http.Request) {
 	uid, _ := UserIDFromContext(r.Context())
 	bkashNum, _ := h.Store.GetSetting(r.Context(), "bkash_personal_number")
@@ -147,11 +147,49 @@ func (h *BillingHandler) GetUserBilling(w http.ResponseWriter, r *http.Request) 
 	if err != nil || payments == nil {
 		payments = []db.PaymentRecord{}
 	}
+	var walletBDT int
+	if u, err := h.Store.GetUserByID(r.Context(), uid); err == nil && u != nil {
+		walletBDT = u.WalletBalanceBDT
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"bkash_number": bkashNum,
-		"plans":        h.getPlans(r),
-		"payments":     payments,
+		"bkash_number":       bkashNum,
+		"plans":              h.getPlans(r),
+		"payments":           payments,
+		"wallet_balance_bdt": walletBDT,
 	})
+}
+
+type payWalletRequest struct {
+	Days      int `json:"days"`
+	AmountBDT int `json:"amount_bdt"`
+}
+
+// PayWithWallet renews a user's subscription using their accumulated overpayment wallet balance.
+func (h *BillingHandler) PayWithWallet(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	var req payWalletRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	validPlan := false
+	for _, p := range h.getPlans(r) {
+		if p.Days == req.Days && p.AmountBDT == req.AmountBDT {
+			validPlan = true
+			break
+		}
+	}
+	if !validPlan {
+		writeError(w, http.StatusBadRequest, "selected plan duration or amount does not match active plans")
+		return
+	}
+	p, err := h.Store.PayWithWallet(r.Context(), uid, req.Days, req.AmountBDT)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.Hub.Broadcast("payment_updated")
+	writeJSON(w, http.StatusOK, map[string]any{"payment": p})
 }
 
 type submitBkashRequest struct {

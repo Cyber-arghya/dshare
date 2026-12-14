@@ -27,6 +27,7 @@ import {
 import { AdminConsole } from "@/components/AdminConsole";
 import { AlbumsPanel } from "@/components/AlbumsPanel";
 import { BillingModal } from "@/components/BillingModal";
+import { BillingPanel } from "@/components/BillingPanel";
 import { BinPanel } from "@/components/BinPanel";
 import { Crumb, FileManager } from "@/components/FileManager";
 import { MigrationPanel } from "@/components/MigrationPanel";
@@ -47,9 +48,9 @@ export default function HomePage() {
     needs_setup: boolean;
     drive_configured: boolean;
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<"vault" | "photos" | "albums" | "starred" | "import" | "shares" | "bin" | "admin">("vault");
+  const [activeTab, setActiveTab] = useState<"vault" | "photos" | "albums" | "starred" | "import" | "shares" | "bin" | "payments" | "admin">("vault");
 
-  const switchTab = (tab: "vault" | "photos" | "albums" | "starred" | "import" | "shares" | "bin" | "admin") => {
+  const switchTab = (tab: "vault" | "photos" | "albums" | "starred" | "import" | "shares" | "bin" | "payments" | "admin") => {
     setActiveTab(tab);
     const url = tab === "vault" ? "/" : `/?tab=${tab}`;
     window.history.replaceState(window.history.state, "", url);
@@ -65,6 +66,7 @@ export default function HomePage() {
       t === "import" ||
       t === "shares" ||
       t === "bin" ||
+      t === "payments" ||
       t === "admin"
     ) {
       setActiveTab(t);
@@ -566,6 +568,22 @@ export default function HomePage() {
               >
                 <Trash2 className="h-3.5 w-3.5" /> Bin
               </button>
+              <button
+                type="button"
+                onClick={() => switchTab("payments")}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
+                  activeTab === "payments"
+                    ? "bg-emerald-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <CreditCard className="h-3.5 w-3.5" /> Payments
+                {(user.wallet_balance_bdt ?? 0) > 0 && (
+                  <span className="rounded bg-slate-950/60 px-1 text-[10px] text-emerald-200">
+                    ৳{user.wallet_balance_bdt}
+                  </span>
+                )}
+              </button>
               {(user.role === "admin" || user.role === "moderator") && (
                 <button
                   type="button"
@@ -670,6 +688,12 @@ export default function HomePage() {
             <CreditCard className="h-4 w-4" /> Pay via bKash to Reactivate
           </button>
         </section>
+      ) : activeTab === "payments" ? (
+        <BillingPanel
+          user={user}
+          onOpenPayModal={() => setShowBilling(true)}
+          onUpdated={() => void refreshProfile()}
+        />
       ) : (user.role === "admin" || user.role === "moderator") && activeTab === "admin" ? (
         <AdminConsole currentAdminId={user.id} currentRole={user.role} />
       ) : activeTab === "photos" ? (

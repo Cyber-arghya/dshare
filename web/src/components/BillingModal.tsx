@@ -14,6 +14,7 @@ export interface PaymentItem {
   id: string;
   days_added: number;
   amount_bdt: number;
+  wallet_credited_bdt?: number;
   method: string;
   trx_id?: string | null;
   sender_phone?: string | null;
@@ -34,6 +35,7 @@ export function BillingModal({
   const [bkashNumber, setBkashNumber] = useState("");
   const [plans, setPlans] = useState<BillingPlan[]>([]);
   const [payments, setPayments] = useState<PaymentItem[]>([]);
+  const [walletBDT, setWalletBDT] = useState<number>(user.wallet_balance_bdt ?? 0);
   const [selectedPlanIdx, setSelectedPlanIdx] = useState(0);
   const [trxId, setTrxId] = useState("");
   const [senderPhone, setSenderPhone] = useState("");
@@ -49,10 +51,14 @@ export function BillingModal({
         bkash_number: string;
         plans: BillingPlan[];
         payments: PaymentItem[];
+        wallet_balance_bdt?: number;
       }>("/billing/config");
       setBkashNumber(res.bkash_number || "");
       setPlans(res.plans || []);
       setPayments(res.payments || []);
+      if (typeof res.wallet_balance_bdt === "number") {
+        setWalletBDT(res.wallet_balance_bdt);
+      }
     } catch (err) {
       setError((err as Error).message);
     }
@@ -124,6 +130,7 @@ export function BillingModal({
                 {user.next_payment_at
                   ? ` · Valid until ${new Date(user.next_payment_at).toLocaleDateString()}`
                   : ""}
+                {` · Wallet: ৳${walletBDT}`}
               </p>
             </div>
           </div>

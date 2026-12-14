@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS users (
     notes TEXT,
     next_payment_at TIMESTAMP WITH TIME ZONE,
     billing_status VARCHAR(32) NOT NULL DEFAULT 'free' CHECK (billing_status IN ('free', 'active', 'grace', 'suspended_unpaid')),
+    wallet_balance_bdt INT NOT NULL DEFAULT 0,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
@@ -135,7 +136,8 @@ CREATE TABLE IF NOT EXISTS payments (
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     days_added INT NOT NULL CHECK (days_added > 0),
     amount_bdt INT NOT NULL DEFAULT 0,
-    method VARCHAR(32) NOT NULL DEFAULT 'bkash' CHECK (method IN ('bkash', 'manual')),
+    wallet_credited_bdt INT NOT NULL DEFAULT 0,
+    method VARCHAR(32) NOT NULL DEFAULT 'bkash' CHECK (method IN ('bkash', 'manual', 'wallet')),
     trx_id VARCHAR(64) UNIQUE,
     sender_phone VARCHAR(32),
     proof_drive_file_id VARCHAR(255),

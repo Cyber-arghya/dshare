@@ -145,6 +145,9 @@ func (m *mockStore) ApprovePayment(ctx context.Context, paymentID string) (strin
 func (m *mockStore) RejectPayment(ctx context.Context, paymentID string) error {
 	return nil
 }
+func (m *mockStore) PayWithWallet(ctx context.Context, userID string, days, amountBDT int) (*db.PaymentRecord, error) {
+	return &db.PaymentRecord{ID: "p-w1", Method: "wallet", Status: "verified"}, nil
+}
 func (m *mockStore) SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error {
 	return nil
 }

@@ -159,6 +159,7 @@ func main() {
 		r.Post("/auth/change-password", authHandler.ChangePassword)
 		r.Get("/billing/config", billingHandler.GetUserBilling)
 		r.Post("/billing/submit", billingHandler.SubmitBkashPayment)
+		r.Post("/billing/pay-wallet", billingHandler.PayWithWallet)
 		r.Get("/events/stream", billingHandler.StreamEvents)
 		r.Get("/notifications", adminHandler.ListNotifications)
 		r.Post("/notifications/read-all", adminHandler.MarkAllNotificationsRead)
