@@ -55,6 +55,8 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
   const [jobs, setJobs] = useState<MigrationJob[]>([]);
   const [activeJob, setActiveJob] = useState<MigrationJob | null>(null);
   const [driveLink, setDriveLink] = useState("");
+  const [skipTakeoutJSON, setSkipTakeoutJSON] = useState(true);
+  const [mediaOnly, setMediaOnly] = useState(false);
   const [importingLink, setImportingLink] = useState(false);
   const [loadingTree, setLoadingTree] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -188,6 +190,8 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
           destination_session_id: destSessionId,
           source_folder_id: currentSource.id,
           selected_ids: Array.from(selectedIds),
+          skip_takeout_json: skipTakeoutJSON,
+          media_only: mediaOnly,
         }),
       });
       setSelectedIds(new Set());
@@ -275,7 +279,11 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
     try {
       const job = await apiFetch<MigrationJob>("/migrate/import-link", {
         method: "POST",
-        body: JSON.stringify({ url: driveLink.trim() }),
+        body: JSON.stringify({
+          url: driveLink.trim(),
+          skip_takeout_json: skipTakeoutJSON,
+          media_only: mediaOnly,
+        }),
       });
       setDriveLink("");
       setActiveJob(job);
@@ -324,6 +332,33 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
             {importingLink ? "Starting..." : "Import All Files"} <ArrowRight className="h-3.5 w-3.5" />
           </button>
         </form>
+
+        {/* Google Takeout & Media Filters */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-3 text-xs text-slate-300">
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={skipTakeoutJSON}
+                onChange={(e) => setSkipTakeoutJSON(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-950 text-emerald-500"
+              />
+              <span>Skip Google Takeout .json metadata files</span>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={mediaOnly}
+                onChange={(e) => setMediaOnly(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-950 text-emerald-500"
+              />
+              <span>Photos &amp; Videos only</span>
+            </label>
+          </div>
+          <span className="text-[11px] text-slate-500">
+            Google Photos: takeout.google.com → Select Google Photos → Delivery: Add to Drive → Import Takeout folder
+          </span>
+        </div>
       </section>
 
       {/* Optional OAuth Connect Card with Saved Account Switcher */}

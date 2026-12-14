@@ -489,6 +489,28 @@ type startMigrationRequest struct {
 	SourceFolderID       string   `json:"source_folder_id"`
 	SelectedIDs          []string `json:"selected_ids"`
 	TargetParentFolderID *string  `json:"target_parent_folder_id"`
+	SkipTakeoutJSON      bool     `json:"skip_takeout_json"`
+	MediaOnly            bool     `json:"media_only"`
+}
+
+func shouldSkipForOptions(item sourceDriveItem, skipJSON, mediaOnly bool) bool {
+	lowerName := strings.ToLower(item.Name)
+	lowerMime := strings.ToLower(item.MimeType)
+	if skipJSON && (strings.HasSuffix(lowerName, ".json") || lowerMime == "application/json") {
+		return true
+	}
+	if mediaOnly {
+		if strings.HasPrefix(lowerMime, "image/") || strings.HasPrefix(lowerMime, "video/") {
+			return false
+		}
+		for _, ext := range []string{".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif", ".raw", ".dng", ".mp4", ".mov", ".mkv", ".avi"} {
+			if strings.HasSuffix(lowerName, ext) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // StartMigration queues a recursive server-to-server copy job.
@@ -554,7 +576,7 @@ func (h *MigrateHandler) StartMigration(w http.ResponseWriter, r *http.Request) 
 		h.cancels[job.ID] = cancel
 		h.mu.Unlock()
 
-		go h.runDirectGmailToGmailTransfer(ctx, job.ID, sess, destSess, sourceFolderID, req.SelectedIDs)
+		go h.runDirectGmailToGmailTransfer(ctx, job.ID, sess, destSess, sourceFolderID, req.SelectedIDs, req.SkipTakeoutJSON, req.MediaOnly)
 		writeJSON(w, http.StatusAccepted, job)
 		return
 	}
@@ -570,7 +592,7 @@ func (h *MigrateHandler) StartMigration(w http.ResponseWriter, r *http.Request) 
 	h.cancels[job.ID] = cancel
 	h.mu.Unlock()
 
-	go h.runServerToServerMigration(ctx, job.ID, user, sess, sourceFolderID, req.SelectedIDs, targetDBParent, targetDriveParent)
+	go h.runServerToServerMigration(ctx, job.ID, user, sess, sourceFolderID, req.SelectedIDs, targetDBParent, targetDriveParent, req.SkipTakeoutJSON, req.MediaOnly)
 
 	writeJSON(w, http.StatusAccepted, job)
 }
@@ -604,6 +626,8 @@ func (h *MigrateHandler) runServerToServerMigration(
 	selectedIDs []string,
 	rootTargetDBParent *string,
 	rootTargetDriveParent string,
+	skipTakeoutJSON bool,
+	mediaOnly bool,
 ) {
 	defer func() {
 		h.mu.Lock()
@@ -673,7 +697,7 @@ func (h *MigrateHandler) runServerToServerMigration(
 					targetDBParent:    &dbFolder.ID,
 					targetDriveParent: newDriveFolderID,
 				})
-			} else {
+			} else if !shouldSkipForOptions(item, skipTakeoutJSON, mediaOnly) {
 				filesToCopy = append(filesToCopy, plannedFile{
 					item:              item,
 					targetDBParent:    cur.targetDBParent,
@@ -857,6 +881,8 @@ func (h *MigrateHandler) runDirectGmailToGmailTransfer(
 	destSess sourceDriveSession,
 	rootSourceFolderID string,
 	selectedIDs []string,
+	skipTakeoutJSON bool,
+	mediaOnly bool,
 ) {
 	defer func() {
 		h.mu.Lock()
@@ -915,7 +941,7 @@ func (h *MigrateHandler) runDirectGmailToGmailTransfer(
 					continue
 				}
 				queue = append(queue, folderNode{item.ID, newDestFolderID})
-			} else {
+			} else if !shouldSkipForOptions(item, skipTakeoutJSON, mediaOnly) {
 				filesToCopy = append(filesToCopy, plannedFile{item: item, destFolderID: cur.destFolderID})
 				totalBytes += item.Size
 			}
@@ -1012,6 +1038,8 @@ func (h *MigrateHandler) StreamStatus(w http.ResponseWriter, r *http.Request) {
 type importLinkRequest struct {
 	URL                  string  `json:"url"`
 	TargetParentFolderID *string `json:"target_parent_folder_id"`
+	SkipTakeoutJSON      bool    `json:"skip_takeout_json"`
+	MediaOnly            bool    `json:"media_only"`
 }
 
 var driveIDPattern = regexp.MustCompile(`(?:folders/|/d/|[?&]id=)([a-zA-Z0-9_-]{10,})`)
@@ -1072,7 +1100,7 @@ func (h *MigrateHandler) ImportByLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go h.runMasterLinkImport(job.ID, user, meta, targetDBParent, targetDriveParent)
+	go h.runMasterLinkImport(job.ID, user, meta, targetDBParent, targetDriveParent, req.SkipTakeoutJSON, req.MediaOnly)
 	writeJSON(w, http.StatusAccepted, job)
 }
 
@@ -1082,6 +1110,8 @@ func (h *MigrateHandler) runMasterLinkImport(
 	rootMeta *gdrive.DriveFileMetadata,
 	rootTargetDBParent *string,
 	rootTargetDriveParent string,
+	skipTakeoutJSON bool,
+	mediaOnly bool,
 ) {
 	ctx := context.Background()
 	masterToken, err := h.Drive.GetAccessToken(ctx)
@@ -1156,7 +1186,7 @@ func (h *MigrateHandler) runMasterLinkImport(
 						continue
 					}
 					queue = append(queue, folderNode{item.ID, &subDB.ID, subDriveID})
-				} else if !strings.HasPrefix(item.MimeType, "application/vnd.google-apps.") {
+				} else if !strings.HasPrefix(item.MimeType, "application/vnd.google-apps.") && !shouldSkipForOptions(item, skipTakeoutJSON, mediaOnly) {
 					filesToCopy = append(filesToCopy, plannedFile{
 						item:              item,
 						targetDBParent:    cur.targetDBParent,
