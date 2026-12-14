@@ -14,7 +14,8 @@ async function computeSampleHash(file: File): Promise<string> {
 export async function uploadFileDirect(
   file: File,
   targetFolderId: string | null,
-  onProgress?: (percent: number, stage: string) => void
+  onProgress?: (percent: number, stage: string) => void,
+  signal?: AbortSignal
 ): Promise<void> {
   const mimeType = file.type || "application/octet-stream";
   onProgress?.(0, "Preparing...");
@@ -45,6 +46,7 @@ export async function uploadFileDirect(
 
     const res = await fetch(upload_url, {
       method: "PUT",
+      signal,
       headers: {
         "Content-Type": mimeType,
         "Content-Range": `bytes ${offset}-${end - 1}/${file.size}`,

@@ -45,6 +45,7 @@ interface UploadTask {
   targetName: string;
   progress: number;
   stage: string;
+  controller: AbortController;
   error?: string;
 }
 
@@ -329,20 +330,30 @@ export function FileManager({
 
     for (const file of arr) {
       const taskId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const controller = new AbortController();
       setUploads((prev) => [
         ...prev,
-        { id: taskId, name: file.name, targetName, progress: 0, stage: "Queued" },
+        { id: taskId, name: file.name, targetName, progress: 0, stage: "Queued", controller },
       ]);
 
       try {
-        await uploadFileDirect(file, targetFolderId, (progress, stage) => {
-          setUploads((prev) =>
-            prev.map((t) => (t.id === taskId ? { ...t, progress, stage } : t))
-          );
-        });
+        await uploadFileDirect(
+          file,
+          targetFolderId,
+          (progress, stage) => {
+            setUploads((prev) =>
+              prev.map((t) => (t.id === taskId ? { ...t, progress, stage } : t))
+            );
+          },
+          controller.signal
+        );
         setUploads((prev) => prev.filter((t) => t.id !== taskId));
         await onRefresh();
       } catch (err) {
+        if ((err as Error).name === "AbortError") {
+          setUploads((prev) => prev.filter((t) => t.id !== taskId));
+          continue;
+        }
         setUploads((prev) =>
           prev.map((t) =>
             t.id === taskId ? { ...t, stage: "Failed", error: (err as Error).message } : t
@@ -690,13 +701,23 @@ export function FileManager({
         <div className="space-y-2 border-b border-slate-800 bg-slate-950/50 px-4 py-3">
           {uploads.map((u) => (
             <div key={u.id} className="space-y-1">
-              <div className="flex justify-between text-xs">
+              <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="truncate font-medium text-slate-200">
                   {u.name} <span className="text-slate-500">→ {u.targetName}</span>
                 </span>
-                <span className={u.error ? "text-rose-400" : "text-sky-400"}>
-                  {u.error ? u.error : `${u.stage} ${u.progress}%`}
-                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className={u.error ? "text-rose-400" : "text-sky-400"}>
+                    {u.error ? u.error : `${u.stage} ${u.progress}%`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => u.controller.abort()}
+                    title="Stop upload"
+                    className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] text-rose-300 hover:bg-slate-800"
+                  >
+                    Stop
+                  </button>
+                </div>
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
                 <div

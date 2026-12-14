@@ -54,6 +54,7 @@ type MigrateHandler struct {
 	mu       sync.RWMutex
 	states   map[string]migrateAuthState
 	sessions map[string]sourceDriveSession
+	cancels  map[string]context.CancelFunc
 	client   *http.Client
 }
 
@@ -67,6 +68,7 @@ func NewMigrateHandler(store db.Store, drive gdrive.DriveClient, clientID, clien
 		AdminGoogleEmail: adminEmail,
 		states:           make(map[string]migrateAuthState),
 		sessions:         make(map[string]sourceDriveSession),
+		cancels:          make(map[string]context.CancelFunc),
 		client:           &http.Client{Timeout: 30 * time.Second},
 	}
 }
@@ -320,9 +322,10 @@ func (h *MigrateHandler) SourceTree(w http.ResponseWriter, r *http.Request) {
 }
 
 type startMigrationRequest struct {
-	SessionID            string  `json:"session_id"`
-	SourceFolderID       string  `json:"source_folder_id"`
-	TargetParentFolderID *string `json:"target_parent_folder_id"`
+	SessionID            string   `json:"session_id"`
+	SourceFolderID       string   `json:"source_folder_id"`
+	SelectedIDs          []string `json:"selected_ids"`
+	TargetParentFolderID *string  `json:"target_parent_folder_id"`
 }
 
 // StartMigration queues a recursive server-to-server copy job.
@@ -373,25 +376,49 @@ func (h *MigrateHandler) StartMigration(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	go h.runServerToServerMigration(job.ID, user, sess, sourceFolderID, targetDBParent, targetDriveParent)
+	ctx, cancel := context.WithCancel(context.Background())
+	h.mu.Lock()
+	h.cancels[job.ID] = cancel
+	h.mu.Unlock()
+
+	go h.runServerToServerMigration(ctx, job.ID, user, sess, sourceFolderID, req.SelectedIDs, targetDBParent, targetDriveParent)
 
 	writeJSON(w, http.StatusAccepted, job)
 }
 
+// CancelMigration stops an in-progress migration job cleanly.
+func (h *MigrateHandler) CancelMigration(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	jobID := chi.URLParam(r, "job_id")
+	if _, err := h.Store.GetMigrationJob(r.Context(), jobID, uid); err != nil {
+		writeError(w, http.StatusNotFound, "migration job not found")
+		return
+	}
+
+	h.mu.Lock()
+	cancel, ok := h.cancels[jobID]
+	h.mu.Unlock()
+	if ok {
+		cancel()
+	}
+	msg := "stopped by user"
+	_ = h.Store.FinishMigrationJob(r.Context(), jobID, "failed", nil, &msg)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "stopped"})
+}
+
 func (h *MigrateHandler) runServerToServerMigration(
+	ctx context.Context,
 	jobID string,
 	user *db.User,
 	sess sourceDriveSession,
 	rootSourceFolderID string,
+	selectedIDs []string,
 	rootTargetDBParent *string,
 	rootTargetDriveParent string,
 ) {
-	ctx := context.Background()
 	defer func() {
-		// Revoke temporary source token once migration finishes.
-		_, _ = h.client.PostForm("https://oauth2.googleapis.com/revoke", url.Values{"token": {sess.AccessToken}})
 		h.mu.Lock()
-		delete(h.sessions, sess.UserID)
+		delete(h.cancels, jobID)
 		h.mu.Unlock()
 	}()
 
@@ -406,23 +433,43 @@ func (h *MigrateHandler) runServerToServerMigration(
 		targetDriveParent string
 	}
 
+	selectedSet := make(map[string]struct{}, len(selectedIDs))
+	for _, id := range selectedIDs {
+		selectedSet[id] = struct{}{}
+	}
+
 	queue := []folderNode{{rootSourceFolderID, rootTargetDBParent, rootTargetDriveParent}}
 	var filesToCopy []plannedFile
 	var totalBytes int64
+	isRootScan := true
 
-	// 1. Recursive BFS traversal to discover files and recreate subfolder hierarchy.
+	// 1. Recursive BFS traversal to discover files (including Google Docs/Sheets/Slides) and recreate subfolders.
 	for len(queue) > 0 {
+		if ctx.Err() != nil {
+			return
+		}
 		cur := queue[0]
 		queue = queue[1:]
 
 		children, err := h.listSourceChildren(ctx, sess.AccessToken, cur.sourceFolderID)
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			msg := err.Error()
-			_ = h.Store.FinishMigrationJob(ctx, jobID, "failed", nil, &msg)
+			_ = h.Store.FinishMigrationJob(context.Background(), jobID, "failed", nil, &msg)
 			return
 		}
 
 		for _, item := range children {
+			if isRootScan && len(selectedSet) > 0 {
+				if _, ok := selectedSet[item.ID]; !ok {
+					continue
+				}
+			}
+			if item.MimeType == "application/vnd.google-apps.shortcut" {
+				continue
+			}
 			if item.MimeType == "application/vnd.google-apps.folder" {
 				newDriveFolderID, err := h.Drive.CreateFolder(ctx, item.Name, cur.targetDriveParent)
 				if err != nil {
@@ -437,7 +484,7 @@ func (h *MigrateHandler) runServerToServerMigration(
 					targetDBParent:    &dbFolder.ID,
 					targetDriveParent: newDriveFolderID,
 				})
-			} else if !strings.HasPrefix(item.MimeType, "application/vnd.google-apps.") {
+			} else {
 				filesToCopy = append(filesToCopy, plannedFile{
 					item:              item,
 					targetDBParent:    cur.targetDBParent,
@@ -446,38 +493,44 @@ func (h *MigrateHandler) runServerToServerMigration(
 				totalBytes += item.Size
 			}
 		}
+		isRootScan = false
 	}
 
 	if user.StorageUsedBytes+totalBytes > user.StorageQuotaBytes {
 		msg := "insufficient storage quota for selected files"
-		_ = h.Store.FinishMigrationJob(ctx, jobID, "failed", nil, &msg)
+		_ = h.Store.FinishMigrationJob(context.Background(), jobID, "failed", nil, &msg)
 		return
 	}
 
-	_ = h.Store.UpdateMigrationJobTotals(ctx, jobID, "running", len(filesToCopy), totalBytes)
+	_ = h.Store.UpdateMigrationJobTotals(context.Background(), jobID, "running", len(filesToCopy), totalBytes)
 
 	// 2. Server-to-server copy loop.
 	for _, pf := range filesToCopy {
+		if ctx.Err() != nil {
+			return
+		}
 		permID, permErr := h.grantTempReader(ctx, sess.AccessToken, pf.item.ID)
 		if permErr != nil {
-			// Skip files blocked by Workspace external sharing policy.
 			continue
 		}
 
 		newDriveID, copyErr := h.Drive.CopyFile(ctx, pf.item.ID, pf.item.Name, pf.targetDriveParent)
-		_ = h.revokeTempReader(ctx, sess.AccessToken, pf.item.ID, permID)
+		_ = h.revokeTempReader(context.Background(), sess.AccessToken, pf.item.ID, permID)
 
 		if copyErr != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			if strings.Contains(copyErr.Error(), "userRateLimitExceeded") {
 				cursor := pf.item.ID
 				msg := "paused due to Google 750GB/day rate limit"
-				_ = h.Store.FinishMigrationJob(ctx, jobID, "paused_rate_limit", &cursor, &msg)
+				_ = h.Store.FinishMigrationJob(context.Background(), jobID, "paused_rate_limit", &cursor, &msg)
 				return
 			}
 			continue
 		}
 
-		_, err := h.Store.InsertFileAndIncrementUsage(ctx, db.FileRecord{
+		_, err := h.Store.InsertFileAndIncrementUsage(context.Background(), db.FileRecord{
 			UserID:         user.ID,
 			ParentFolderID: pf.targetDBParent,
 			DriveFileID:    newDriveID,
@@ -487,11 +540,11 @@ func (h *MigrateHandler) runServerToServerMigration(
 			IsPhoto:        strings.HasPrefix(pf.item.MimeType, "image/"),
 		})
 		if err == nil {
-			_ = h.Store.IncrementMigrationProgress(ctx, jobID, pf.item.Size)
+			_ = h.Store.IncrementMigrationProgress(context.Background(), jobID, pf.item.Size)
 		}
 	}
 
-	_ = h.Store.FinishMigrationJob(ctx, jobID, "completed", nil, nil)
+	_ = h.Store.FinishMigrationJob(context.Background(), jobID, "completed", nil, nil)
 }
 
 func (h *MigrateHandler) grantTempReader(ctx context.Context, accessToken, fileID string) (string, error) {

@@ -3,11 +3,14 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ArrowRight,
+  CheckSquare,
   ChevronRight,
   CloudDownload,
   File as FileIcon,
   Folder,
   RefreshCw,
+  Square,
+  SquareStop,
 } from "lucide-react";
 import { API_BASE, apiFetch, formatBytes, getToken } from "@/lib/api";
 
@@ -35,11 +38,18 @@ interface SourceCrumb {
   name: string;
 }
 
+interface ConnectedAccount {
+  session_id: string;
+  email: string;
+}
+
 export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
+  const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sourceEmail, setSourceEmail] = useState<string | null>(null);
   const [crumbs, setCrumbs] = useState<SourceCrumb[]>([{ id: "root", name: "My Drive" }]);
   const [items, setItems] = useState<SourceItem[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [jobs, setJobs] = useState<MigrationJob[]>([]);
   const [activeJob, setActiveJob] = useState<MigrationJob | null>(null);
   const [driveLink, setDriveLink] = useState("");
@@ -63,6 +73,7 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
   const loadSourceFolder = useCallback(async (sid: string, folderId: string) => {
     setLoadingTree(true);
     setError(null);
+    setSelectedIds(new Set());
     try {
       const res = await apiFetch<{ email: string; items: SourceItem[] }>(
         `/migrate/source-tree?session_id=${encodeURIComponent(sid)}&folder_id=${encodeURIComponent(folderId)}`
@@ -80,10 +91,16 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
     const onMessage = (e: MessageEvent) => {
       const data = e.data as { type?: string; session_id?: string; email?: string } | null;
       if (data?.type === "dshare-migrate-auth" && data.session_id) {
-        setSessionId(data.session_id);
-        setSourceEmail(data.email || "secondary-gmail");
+        const email = data.email || "secondary-gmail";
+        const sid = data.session_id;
+        setAccounts((prev) => [
+          ...prev.filter((a) => a.email !== email),
+          { session_id: sid, email },
+        ]);
+        setSessionId(sid);
+        setSourceEmail(email);
         setCrumbs([{ id: "root", name: "My Drive" }]);
-        void loadSourceFolder(data.session_id, "root");
+        void loadSourceFolder(sid, "root");
       }
     };
     window.addEventListener("message", onMessage);
@@ -154,13 +171,29 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
         body: JSON.stringify({
           session_id: sessionId,
           source_folder_id: currentSource.id,
+          selected_ids: Array.from(selectedIds),
         }),
       });
+      setSelectedIds(new Set());
       setActiveJob(job);
       void streamJobProgress(job.id);
     } catch (err) {
       setError((err as Error).message);
     }
+  };
+
+  const handleStopJob = async (jobId: string) => {
+    await apiFetch(`/migrate/cancel/${jobId}`, { method: "POST" });
+    await loadJobs();
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   const handleImportLink = async (e: React.FormEvent) => {
@@ -222,24 +255,45 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
         </form>
       </section>
 
-      {/* Optional OAuth Connect Card */}
+      {/* Optional OAuth Connect Card with Saved Account Switcher */}
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900 p-4">
         <div>
           <h3 className="text-xs font-semibold text-slate-200">
             Or Connect Secondary Gmail via OAuth
           </h3>
           <p className="text-[11px] text-slate-400">
-            Browse another Gmail&apos;s entire Drive without sharing links manually
+            Browse another Gmail&apos;s Drive and pick specific files or folders
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleConnectGmail()}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
-        >
-          {sessionId ? `Switch Gmail (${sourceEmail})` : "Connect Secondary Gmail"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {accounts.map((acc) => (
+            <button
+              key={acc.session_id}
+              type="button"
+              onClick={() => {
+                setSessionId(acc.session_id);
+                setSourceEmail(acc.email);
+                setCrumbs([{ id: "root", name: "My Drive" }]);
+                void loadSourceFolder(acc.session_id, "root");
+              }}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                sessionId === acc.session_id
+                  ? "border-sky-500 bg-sky-500/15 text-sky-300"
+                  : "border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              {acc.email}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => void handleConnectGmail()}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            {accounts.length > 0 ? "+ Add Another Gmail" : "Connect Secondary Gmail"}
+          </button>
+        </div>
       </section>
 
       {error && (
@@ -256,10 +310,21 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
               Migrating from {activeJob.source_email} —{" "}
               <span className="uppercase text-sky-400">{activeJob.status}</span>
             </span>
-            <span className="text-slate-400">
-              {activeJob.copied_files} / {activeJob.total_files} files (
-              {formatBytes(activeJob.copied_bytes)} / {formatBytes(activeJob.total_bytes)})
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="text-slate-400">
+                {activeJob.copied_files} / {activeJob.total_files} files (
+                {formatBytes(activeJob.copied_bytes)} / {formatBytes(activeJob.total_bytes)})
+              </span>
+              {(activeJob.status === "running" || activeJob.status === "pending") && (
+                <button
+                  type="button"
+                  onClick={() => void handleStopJob(activeJob.id)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-500"
+                >
+                  <SquareStop className="h-3.5 w-3.5" /> Stop
+                </button>
+              )}
+            </div>
           </div>
           <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
             <div
@@ -311,7 +376,10 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
               onClick={() => void handleStartMigration()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
             >
-              Import &ldquo;{currentSource.name}&rdquo; <ArrowRight className="h-3.5 w-3.5" />
+              {selectedIds.size > 0
+                ? `Import Selected (${selectedIds.size})`
+                : `Import "${currentSource.name}"`}{" "}
+              <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
 
@@ -323,12 +391,27 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
             <ul className="divide-y divide-slate-800 overflow-y-auto">
               {items.map((item) => {
                 const isFolder = item.mimeType === "application/vnd.google-apps.folder";
+                const isSelected = selectedIds.has(item.id);
                 return (
                   <li
                     key={item.id}
-                    className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-slate-800/40"
+                    className={`flex items-center justify-between gap-3 px-4 py-2.5 ${
+                      isSelected ? "bg-sky-500/10" : "hover:bg-slate-800/40"
+                    }`}
                   >
                     <div className="flex min-w-0 items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => toggleSelect(item.id)}
+                        aria-label={`Select ${item.name}`}
+                        className={isSelected ? "text-sky-400" : "text-slate-500 hover:text-slate-300"}
+                      >
+                        {isSelected ? (
+                          <CheckSquare className="h-4 w-4" />
+                        ) : (
+                          <Square className="h-4 w-4" />
+                        )}
+                      </button>
                       {isFolder ? (
                         <Folder className="h-4 w-4 shrink-0 text-sky-400" />
                       ) : (
