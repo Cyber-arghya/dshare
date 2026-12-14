@@ -113,6 +113,9 @@ func (m *mockStore) GetUserByID(ctx context.Context, userID string) (*db.User, e
 func (m *mockStore) ListFiles(ctx context.Context, userID string, parentFolderID *string) ([]db.FileRecord, error) {
 	return nil, nil
 }
+func (m *mockStore) ListPhotos(ctx context.Context, userID string) ([]db.FileRecord, error) {
+	return nil, nil
+}
 func (m *mockStore) GetFileByID(ctx context.Context, fileID, userID string) (*db.FileRecord, error) {
 	f, ok := m.files[fileID]
 	if !ok || f.UserID != userID {

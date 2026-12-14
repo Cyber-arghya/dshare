@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   CheckSquare,
@@ -8,12 +8,18 @@ import {
   CloudDownload,
   Download,
   File as FileIcon,
+  FileArchive,
   Folder,
+  HardDrive,
+  Mail,
   RefreshCw,
   Square,
+  UploadCloud,
   X,
 } from "lucide-react";
 import { API_BASE, apiFetch, formatBytes, getToken } from "@/lib/api";
+import { extractZipEntryFile, listTakeoutZipEntries } from "@/lib/takeoutZip";
+import { uploadFileDirect } from "@/lib/uploader";
 
 interface SourceItem {
   id: string;
@@ -44,11 +50,20 @@ interface ConnectedAccount {
   email: string;
 }
 
+interface ZipImportState {
+  zipName: string;
+  total: number;
+  done: number;
+  currentFile: string;
+  status: "scanning" | "running" | "completed" | "stopped" | "error";
+  error?: string;
+}
+
 export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [destMode, setDestMode] = useState<"vault" | "gmail">("vault");
   const [destSessionId, setDestSessionId] = useState<string>("");
-  const [sourceEmail, setSourceEmail] = useState<string | null>(null);
   const [crumbs, setCrumbs] = useState<SourceCrumb[]>([{ id: "root", name: "My Drive" }]);
   const [items, setItems] = useState<SourceItem[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -59,7 +74,14 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
   const [mediaOnly, setMediaOnly] = useState(false);
   const [importingLink, setImportingLink] = useState(false);
   const [loadingTree, setLoadingTree] = useState(false);
+  const [zipState, setZipState] = useState<ZipImportState | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const zipInputRef = useRef<HTMLInputElement>(null);
+  const zipAbortRef = useRef<AbortController | null>(null);
+
+  const activeSourceAccount = accounts.find((a) => a.session_id === sessionId) || null;
+  const activeDestAccount = accounts.find((a) => a.session_id === destSessionId) || null;
 
   const loadJobs = useCallback(async () => {
     try {
@@ -75,8 +97,7 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
       const res = await apiFetch<{ accounts: { id: string; email: string }[] }>(
         "/migrate/accounts"
       );
-      const mapped = res.accounts.map((a) => ({ session_id: a.id, email: a.email }));
-      setAccounts(mapped);
+      setAccounts(res.accounts.map((a) => ({ session_id: a.id, email: a.email })));
     } catch {
       // Ignore transient load error
     }
@@ -95,7 +116,6 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
       const res = await apiFetch<{ email: string; items: SourceItem[] }>(
         `/migrate/source-tree?session_id=${encodeURIComponent(sid)}&folder_id=${encodeURIComponent(folderId)}`
       );
-      setSourceEmail(res.email);
       setItems(res.items);
     } catch (err) {
       setError((err as Error).message);
@@ -115,7 +135,6 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
           { session_id: sid, email },
         ]);
         setSessionId(sid);
-        setSourceEmail(email);
         setCrumbs([{ id: "root", name: "My Drive" }]);
         void loadSourceFolder(sid, "root");
       }
@@ -180,6 +199,10 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
 
   const handleStartMigration = async () => {
     if (!sessionId) return;
+    if (destMode === "gmail" && (!destSessionId || destSessionId === sessionId)) {
+      setError("Please select a different destination Gmail account.");
+      return;
+    }
     setError(null);
     const currentSource = crumbs[crumbs.length - 1];
     try {
@@ -187,7 +210,7 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
         method: "POST",
         body: JSON.stringify({
           session_id: sessionId,
-          destination_session_id: destSessionId,
+          destination_session_id: destMode === "gmail" ? destSessionId : "",
           source_folder_id: currentSource.id,
           selected_ids: Array.from(selectedIds),
           skip_takeout_json: skipTakeoutJSON,
@@ -205,6 +228,118 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
   const handleStopJob = async (jobId: string) => {
     await apiFetch(`/migrate/cancel/${jobId}`, { method: "POST" });
     await loadJobs();
+  };
+
+  const handleImportLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!driveLink.trim()) return;
+    setError(null);
+    setImportingLink(true);
+    try {
+      const job = await apiFetch<MigrationJob>("/migrate/import-link", {
+        method: "POST",
+        body: JSON.stringify({
+          url: driveLink.trim(),
+          skip_takeout_json: skipTakeoutJSON,
+          media_only: mediaOnly,
+        }),
+      });
+      setDriveLink("");
+      setActiveJob(job);
+      void streamJobProgress(job.id);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setImportingLink(false);
+    }
+  };
+
+  const handleTakeoutZipSelect = async (zipFile: File) => {
+    setError(null);
+    const controller = new AbortController();
+    zipAbortRef.current = controller;
+    setZipState({
+      zipName: zipFile.name,
+      total: 0,
+      done: 0,
+      currentFile: "Reading ZIP index...",
+      status: "scanning",
+    });
+
+    try {
+      const entries = await listTakeoutZipEntries(zipFile, true, true);
+      if (entries.length === 0) {
+        setZipState({
+          zipName: zipFile.name,
+          total: 0,
+          done: 0,
+          currentFile: "",
+          status: "error",
+          error: "No photos or videos found inside this ZIP archive.",
+        });
+        return;
+      }
+
+      // Create or reuse a "Google Photos" folder in root
+      let targetFolderId: string | null = null;
+      try {
+        const rootList = await apiFetch<{ files: { id: string; name: string; is_folder: boolean }[] }>("/files");
+        const existing = rootList.files.find(
+          (f) => f.is_folder && f.name.toLowerCase() === "google photos"
+        );
+        if (existing) {
+          targetFolderId = existing.id;
+        } else {
+          const created = await apiFetch<{ id: string }>("/files/folders", {
+            method: "POST",
+            body: JSON.stringify({ name: "Google Photos", parent_folder_id: null }),
+          });
+          targetFolderId = created.id;
+        }
+      } catch {
+        targetFolderId = null;
+      }
+
+      setZipState({
+        zipName: zipFile.name,
+        total: entries.length,
+        done: 0,
+        currentFile: entries[0].baseName,
+        status: "running",
+      });
+
+      let completed = 0;
+      for (const entry of entries) {
+        if (controller.signal.aborted) {
+          setZipState((prev) => (prev ? { ...prev, status: "stopped" } : null));
+          return;
+        }
+        setZipState((prev) =>
+          prev ? { ...prev, currentFile: entry.baseName, done: completed } : null
+        );
+        const extracted = await extractZipEntryFile(zipFile, entry);
+        await uploadFileDirect(extracted, targetFolderId, undefined, controller.signal);
+        completed += 1;
+        setZipState((prev) => (prev ? { ...prev, done: completed } : null));
+      }
+
+      setZipState((prev) =>
+        prev ? { ...prev, done: entries.length, status: "completed", currentFile: "" } : null
+      );
+      onComplete();
+    } catch (err) {
+      if ((err as Error).name === "AbortError") {
+        setZipState((prev) => (prev ? { ...prev, status: "stopped" } : null));
+        return;
+      }
+      setZipState((prev) =>
+        prev
+          ? { ...prev, status: "error", error: (err as Error).message }
+          : null
+      );
+    } finally {
+      zipAbortRef.current = null;
+    }
   };
 
   const toggleSelect = (id: string) => {
@@ -266,76 +401,263 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
     setAccounts((prev) => prev.filter((a) => a.session_id !== acc.session_id));
     if (sessionId === acc.session_id) {
       setSessionId(null);
-      setSourceEmail(null);
       setItems([]);
     }
-  };
-
-  const handleImportLink = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!driveLink.trim()) return;
-    setError(null);
-    setImportingLink(true);
-    try {
-      const job = await apiFetch<MigrationJob>("/migrate/import-link", {
-        method: "POST",
-        body: JSON.stringify({
-          url: driveLink.trim(),
-          skip_takeout_json: skipTakeoutJSON,
-          media_only: mediaOnly,
-        }),
-      });
-      setDriveLink("");
-      setActiveJob(job);
-      void streamJobProgress(job.id);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setImportingLink(false);
+    if (destSessionId === acc.session_id) {
+      setDestSessionId("");
     }
   };
-
-  const currentSource = crumbs[crumbs.length - 1];
 
   return (
     <div className="flex flex-1 flex-col gap-4">
-      {/* Zero-Warning Link Import Card */}
-      <section className="rounded-2xl border border-emerald-500/30 bg-slate-900 p-4">
-        <div className="flex items-center gap-3">
-          <div className="rounded-xl bg-emerald-500/10 p-2.5 text-emerald-400">
-            <CloudDownload className="h-5 w-5" />
+      {/* Row 1: Google Takeout ZIP Importer + Drive Link Importer */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        {/* Google Takeout Photos ZIP Importer */}
+        <section className="rounded-2xl border border-sky-500/30 bg-slate-900 p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="rounded-xl bg-sky-500/10 p-2.5 text-sky-400">
+                <FileArchive className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-100">
+                  Google Photos Takeout ZIP Import
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Select your downloaded <code className="text-slate-300">takeout-*.zip</code> — extracts &amp; uploads photos/videos directly to the <strong>Photos</strong> tab (zero server RAM)
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => zipInputRef.current?.click()}
+              disabled={zipState?.status === "running" || zipState?.status === "scanning"}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+            >
+              <UploadCloud className="h-3.5 w-3.5" /> Select ZIP
+            </button>
+            <input
+              ref={zipInputRef}
+              type="file"
+              accept=".zip,application/zip"
+              className="sr-only"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) void handleTakeoutZipSelect(f);
+              }}
+            />
           </div>
-          <div>
-            <h2 className="text-sm font-semibold text-slate-100">
-              Safe Import via Google Drive Link (No OAuth Warning)
-            </h2>
-            <p className="text-xs text-slate-400">
-              Share any Drive folder or file as Viewer with the vault admin (or &ldquo;Anyone with the link&rdquo;) and paste the URL below
-            </p>
+
+          {zipState && (
+            <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="truncate font-medium text-slate-200">
+                  {zipState.zipName} ·{" "}
+                  <span className="uppercase text-sky-400">{zipState.status}</span>
+                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="text-slate-400">
+                    {zipState.done} / {zipState.total} media
+                  </span>
+                  {(zipState.status === "running" || zipState.status === "scanning") && (
+                    <button
+                      type="button"
+                      onClick={() => zipAbortRef.current?.abort()}
+                      className="rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-500"
+                    >
+                      Stop
+                    </button>
+                  )}
+                </div>
+              </div>
+              {zipState.total > 0 && (
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full bg-sky-500 transition-all duration-200"
+                    style={{ width: `${Math.round((zipState.done / zipState.total) * 100)}%` }}
+                  />
+                </div>
+              )}
+              {zipState.currentFile && (
+                <p className="mt-1 truncate text-[11px] text-slate-500">
+                  Uploading: {zipState.currentFile}
+                </p>
+              )}
+              {zipState.error && (
+                <p className="mt-1 text-xs text-rose-400">{zipState.error}</p>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Zero-Warning Drive Link Importer */}
+        <section className="rounded-2xl border border-emerald-500/30 bg-slate-900 p-4">
+          <div className="flex items-center gap-3">
+            <div className="rounded-xl bg-emerald-500/10 p-2.5 text-emerald-400">
+              <CloudDownload className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-100">
+                Safe Import via Google Drive Link
+              </h2>
+              <p className="text-xs text-slate-400">
+                Share any Drive folder or file as Viewer with the vault admin and paste URL below
+              </p>
+            </div>
           </div>
-        </div>
 
-        <form onSubmit={handleImportLink} className="mt-3 flex flex-wrap gap-2">
-          <input
-            type="text"
-            required
-            value={driveLink}
-            onChange={(e) => setDriveLink(e.target.value)}
-            placeholder="https://drive.google.com/drive/folders/... or /file/d/..."
-            className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={importingLink}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-          >
-            {importingLink ? "Starting..." : "Import All Files"} <ArrowRight className="h-3.5 w-3.5" />
-          </button>
-        </form>
+          <form onSubmit={handleImportLink} className="mt-3 flex flex-wrap gap-2">
+            <input
+              type="text"
+              required
+              value={driveLink}
+              onChange={(e) => setDriveLink(e.target.value)}
+              placeholder="https://drive.google.com/drive/folders/... or /file/d/..."
+              className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={importingLink}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {importingLink ? "Starting..." : "Import"} <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </form>
+        </section>
+      </div>
 
-        {/* Google Takeout & Media Filters */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-3 text-xs text-slate-300">
-          <div className="flex flex-wrap items-center gap-4">
+      {/* Row 2: Separate Source Gmail & Destination Boxes */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        {/* BOX 1: Source Gmail */}
+        <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Mail className="h-4 w-4 text-sky-400" />
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-200">
+                1. Source Gmail (From)
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleConnectGmail()}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            >
+              + Add Gmail
+            </button>
+          </div>
+
+          <p className="mt-1 text-xs text-slate-400">
+            Active Source:{" "}
+            <span className="font-semibold text-sky-300">
+              {activeSourceAccount ? activeSourceAccount.email : "None selected"}
+            </span>
+          </p>
+
+          <div className="mt-3 flex flex-wrap gap-2">
+            {accounts.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No Gmail connected yet. Click &ldquo;+ Add Gmail&rdquo; to browse files.
+              </p>
+            ) : (
+              accounts.map((acc) => (
+                <div
+                  key={acc.session_id}
+                  className={`inline-flex items-center overflow-hidden rounded-lg border text-xs font-medium ${
+                    sessionId === acc.session_id
+                      ? "border-sky-500 bg-sky-500/15 text-sky-300"
+                      : "border-slate-700 bg-slate-950 text-slate-300"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSessionId(acc.session_id);
+                      setCrumbs([{ id: "root", name: "My Drive" }]);
+                      void loadSourceFolder(acc.session_id, "root");
+                    }}
+                    className="px-3 py-1.5 hover:bg-slate-800/60"
+                  >
+                    {acc.email}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDisconnectAccount(acc)}
+                    title="Disconnect Gmail"
+                    className="border-l border-slate-700/70 px-1.5 py-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+
+        {/* BOX 2: Destination */}
+        <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
+          <div className="flex items-center gap-2">
+            <HardDrive className="h-4 w-4 text-emerald-400" />
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-200">
+              2. Destination (Import Into)
+            </h3>
+          </div>
+
+          <p className="mt-1 text-xs text-slate-400">
+            Target:{" "}
+            <span className="font-semibold text-emerald-300">
+              {destMode === "vault"
+                ? "My Dshare Vault (5TB)"
+                : activeDestAccount
+                ? activeDestAccount.email
+                : "Select destination Gmail"}
+            </span>
+          </p>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDestMode("vault")}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                destMode === "vault"
+                  ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
+                  : "border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              My Dshare Vault (5TB)
+            </button>
+            <button
+              type="button"
+              onClick={() => setDestMode("gmail")}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                destMode === "gmail"
+                  ? "border-amber-500 bg-amber-500/15 text-amber-300"
+                  : "border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              Direct Gmail → Gmail
+            </button>
+
+            {destMode === "gmail" && (
+              <select
+                value={destSessionId}
+                onChange={(e) => setDestSessionId(e.target.value)}
+                aria-label="Destination Gmail"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 focus:border-amber-500 focus:outline-none"
+              >
+                <option value="">Choose target Gmail...</option>
+                {accounts
+                  .filter((a) => a.session_id !== sessionId)
+                  .map((a) => (
+                    <option key={a.session_id} value={a.session_id}>
+                      {a.email}
+                    </option>
+                  ))}
+              </select>
+            )}
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-slate-300">
             <label className="inline-flex cursor-pointer items-center gap-2">
               <input
                 type="checkbox"
@@ -343,7 +665,7 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
                 onChange={(e) => setSkipTakeoutJSON(e.target.checked)}
                 className="rounded border-slate-700 bg-slate-950 text-emerald-500"
               />
-              <span>Skip Google Takeout .json metadata files</span>
+              <span>Skip .json metadata</span>
             </label>
             <label className="inline-flex cursor-pointer items-center gap-2">
               <input
@@ -355,64 +677,8 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
               <span>Photos &amp; Videos only</span>
             </label>
           </div>
-          <span className="text-[11px] text-slate-500">
-            Google Photos: takeout.google.com → Select Google Photos → Delivery: Add to Drive → Import Takeout folder
-          </span>
-        </div>
-      </section>
-
-      {/* Optional OAuth Connect Card with Saved Account Switcher */}
-      <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900 p-4">
-        <div>
-          <h3 className="text-xs font-semibold text-slate-200">
-            Or Connect Secondary Gmail via OAuth
-          </h3>
-          <p className="text-[11px] text-slate-400">
-            Browse another Gmail&apos;s Drive and pick specific files or folders
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {accounts.map((acc) => (
-            <div
-              key={acc.session_id}
-              className={`inline-flex items-center overflow-hidden rounded-lg border text-xs font-medium ${
-                sessionId === acc.session_id
-                  ? "border-sky-500 bg-sky-500/15 text-sky-300"
-                  : "border-slate-700 bg-slate-950 text-slate-300"
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setSessionId(acc.session_id);
-                  setSourceEmail(acc.email);
-                  setCrumbs([{ id: "root", name: "My Drive" }]);
-                  void loadSourceFolder(acc.session_id, "root");
-                }}
-                className="px-3 py-1.5 hover:bg-slate-800/60"
-              >
-                {acc.email}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleDisconnectAccount(acc)}
-                title="Disconnect Gmail"
-                className="border-l border-slate-700/70 px-1.5 py-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          ))}
-          <button
-            type="button"
-            onClick={() => void handleConnectGmail()}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
-          >
-            {accounts.length > 0 ? "+ Add Another Gmail" : "Connect Secondary Gmail"}
-          </button>
-        </div>
-      </section>
+        </section>
+      </div>
 
       {error && (
         <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
@@ -425,7 +691,7 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
         <section className="rounded-2xl border border-sky-500/30 bg-slate-900 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-slate-100">
-              Migrating from {activeJob.source_email} —{" "}
+              Migrating ({activeJob.source_email}) —{" "}
               <span className="uppercase text-sky-400">{activeJob.status}</span>
             </span>
             <div className="flex items-center gap-3">
@@ -490,22 +756,6 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
             </nav>
 
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={destSessionId}
-                onChange={(e) => setDestSessionId(e.target.value)}
-                aria-label="Transfer destination"
-                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
-              >
-                <option value="">To: My Dshare Vault</option>
-                {accounts
-                  .filter((a) => a.session_id !== sessionId)
-                  .map((a) => (
-                    <option key={a.session_id} value={a.session_id}>
-                      To: {a.email} (Direct)
-                    </option>
-                  ))}
-              </select>
-
               {selectedIds.size > 0 && (
                 <button
                   type="button"
@@ -518,11 +768,11 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
               <button
                 type="button"
                 onClick={() => void handleStartMigration()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
               >
                 {selectedIds.size > 0
-                  ? `Import Selected (${selectedIds.size} · ${formatBytes(selectedTotalBytes)})`
-                  : `Import "${currentSource.name}"`}{" "}
+                  ? `Import (${selectedIds.size} · ${formatBytes(selectedTotalBytes)})`
+                  : "Import"}{" "}
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -534,7 +784,6 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
             <p className="p-8 text-center text-sm text-slate-500">Empty folder.</p>
           ) : (
             <ul className="divide-y divide-slate-800 overflow-y-auto">
-              {/* Bulk Select All Header Row */}
               <li className="flex items-center justify-between bg-slate-950/40 px-4 py-2 text-xs text-slate-400">
                 <button
                   type="button"

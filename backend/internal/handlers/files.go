@@ -255,6 +255,7 @@ func (h *FileHandler) UploadComplete(w http.ResponseWriter, r *http.Request) {
 		hashPtr = &trimmed
 	}
 
+	isPhoto := req.IsPhoto || strings.HasPrefix(strings.ToLower(mimeType), "image/") || strings.HasPrefix(strings.ToLower(mimeType), "video/")
 	rec, err := h.Store.InsertFileAndIncrementUsage(r.Context(), db.FileRecord{
 		UserID:         uid,
 		ParentFolderID: req.ParentFolderID,
@@ -263,7 +264,7 @@ func (h *FileHandler) UploadComplete(w http.ResponseWriter, r *http.Request) {
 		MimeType:       mimeType,
 		SizeBytes:      meta.Size,
 		FileHash:       hashPtr,
-		IsPhoto:        req.IsPhoto,
+		IsPhoto:        isPhoto,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to record file metadata")
@@ -540,6 +541,20 @@ func (h *FileHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// ListPhotos returns all non-trashed photos and videos for the Google Photos-style gallery.
+func (h *FileHandler) ListPhotos(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	items, err := h.Store.ListPhotos(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list photos")
+		return
+	}
+	if items == nil {
+		items = []db.FileRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": items})
 }
 
 // ListStarred returns all non-trashed starred files and folders across the user's vault.

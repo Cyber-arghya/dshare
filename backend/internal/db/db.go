@@ -142,6 +142,7 @@ type Store interface {
 	DeleteUser(ctx context.Context, userID string) (string, error)
 	GetSystemStats(ctx context.Context) (*SystemStats, error)
 	ListFiles(ctx context.Context, userID string, parentFolderID *string) ([]FileRecord, error)
+	ListPhotos(ctx context.Context, userID string) ([]FileRecord, error)
 	SearchFiles(ctx context.Context, userID, query string) ([]FileRecord, error)
 	ListStarredFiles(ctx context.Context, userID string) ([]FileRecord, error)
 	ListTrashedFiles(ctx context.Context, userID string) ([]FileRecord, error)
@@ -458,6 +459,31 @@ func (s *PgStore) ListFiles(ctx context.Context, userID string, parentFolderID *
 			userID, *parentFolderID,
 		)
 	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []FileRecord
+	for rows.Next() {
+		var f FileRecord
+		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.IsStarred, &f.TrashedAt, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		result = append(result, f)
+	}
+	return result, rows.Err()
+}
+
+func (s *PgStore) ListPhotos(ctx context.Context, userID string) ([]FileRecord, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, is_starred, trashed_at, created_at
+		 FROM files
+		 WHERE user_id = $1 AND trashed_at IS NULL AND is_folder = FALSE
+		   AND (is_photo = TRUE OR mime_type LIKE 'image/%' OR mime_type LIKE 'video/%')
+		 ORDER BY created_at DESC`,
+		userID,
+	)
 	if err != nil {
 		return nil, err
 	}

@@ -115,6 +115,7 @@ func main() {
 		r.Get("/auth/me", authHandler.Me)
 
 		r.Get("/files", fileHandler.ListFiles)
+		r.Get("/files/photos", fileHandler.ListPhotos)
 		r.Get("/files/search", fileHandler.SearchFiles)
 		r.Get("/files/starred", fileHandler.ListStarred)
 		r.Post("/files/{id}/media-token", fileHandler.IssueMediaToken)

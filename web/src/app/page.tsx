@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   CloudDownload,
   HardDrive,
+  Image as ImageIcon,
   LogOut,
   Shield,
   ShieldCheck,
@@ -24,6 +25,7 @@ import { BinPanel } from "@/components/BinPanel";
 import { Crumb, FileManager } from "@/components/FileManager";
 import { MigrationPanel } from "@/components/MigrationPanel";
 import { MySharesPanel } from "@/components/MySharesPanel";
+import { PhotosPanel } from "@/components/PhotosPanel";
 import { PreviewDialog } from "@/components/PreviewDialog";
 import { SetupWizard } from "@/components/SetupWizard";
 import { ShareDialog } from "@/components/ShareDialog";
@@ -41,9 +43,9 @@ export default function HomePage() {
     needs_setup: boolean;
     drive_configured: boolean;
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<"vault" | "starred" | "import" | "shares" | "bin" | "admin">("vault");
+  const [activeTab, setActiveTab] = useState<"vault" | "photos" | "starred" | "import" | "shares" | "bin" | "admin">("vault");
 
-  const switchTab = (tab: "vault" | "starred" | "import" | "shares" | "bin" | "admin") => {
+  const switchTab = (tab: "vault" | "photos" | "starred" | "import" | "shares" | "bin" | "admin") => {
     setActiveTab(tab);
     const url = tab === "vault" ? "/" : `/?tab=${tab}`;
     window.history.replaceState(window.history.state, "", url);
@@ -52,7 +54,7 @@ export default function HomePage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const t = params.get("tab");
-    if (t === "starred" || t === "import" || t === "shares" || t === "bin" || t === "admin") {
+    if (t === "photos" || t === "starred" || t === "import" || t === "shares" || t === "bin" || t === "admin") {
       setActiveTab(t);
     }
   }, []);
@@ -66,6 +68,7 @@ export default function HomePage() {
   const [crumbs, setCrumbs] = useState<Crumb[]>([{ id: null, name: "My Vault" }]);
   const [shareTarget, setShareTarget] = useState<FileItem | null>(null);
   const [previewTarget, setPreviewTarget] = useState<FileItem | null>(null);
+  const [previewSiblings, setPreviewSiblings] = useState<FileItem[]>([]);
 
   const currentFolderId = crumbs[crumbs.length - 1].id;
 
@@ -380,6 +383,17 @@ export default function HomePage() {
               </button>
               <button
                 type="button"
+                onClick={() => switchTab("photos")}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
+                  activeTab === "photos"
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <ImageIcon className="h-3.5 w-3.5" /> Photos
+              </button>
+              <button
+                type="button"
                 onClick={() => switchTab("starred")}
                 className={`inline-flex shrink-0 items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium ${
                   activeTab === "starred"
@@ -459,6 +473,13 @@ export default function HomePage() {
 
       {user.role === "admin" && activeTab === "admin" ? (
         <AdminConsole currentAdminId={user.id} />
+      ) : activeTab === "photos" ? (
+        <PhotosPanel
+          onPreview={(item, allMedia) => {
+            setPreviewSiblings(allMedia);
+            setPreviewTarget(item);
+          }}
+        />
       ) : activeTab === "starred" ? (
         <StarredPanel
           onOpenFolder={(folder) => {
@@ -492,7 +513,10 @@ export default function HomePage() {
           onOpenFolder={(f) => void handleOpenFolder(f)}
           onCrumbClick={(idx) => void handleCrumbClick(idx)}
           onCreateFolder={handleCreateFolder}
-          onPreview={setPreviewTarget}
+          onPreview={(item) => {
+            setPreviewSiblings(files);
+            setPreviewTarget(item);
+          }}
           onDownload={handleDownload}
           onShare={setShareTarget}
           onRename={handleRename}
@@ -509,7 +533,7 @@ export default function HomePage() {
       <ShareDialog file={shareTarget} onClose={() => setShareTarget(null)} />
       <PreviewDialog
         file={previewTarget}
-        siblings={files}
+        siblings={previewSiblings.length > 0 ? previewSiblings : files}
         onSelectFile={setPreviewTarget}
         onDownload={handleDownload}
         onShare={setShareTarget}
