@@ -202,17 +202,17 @@ export function BillingPanel({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Top KPI Cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <div className="rounded-xl border border-slate-800 bg-slate-900 p-3.5 sm:p-4">
+    <div className="mx-auto w-full max-w-4xl space-y-4">
+      {/* Top KPI Cards (2 Clean Balanced Cards) */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="rounded-2xl border border-emerald-500/20 bg-gradient-to-br from-slate-900 to-emerald-950/20 p-4">
           <div className="flex items-center gap-1.5 text-xs text-slate-400">
             <Wallet className="h-4 w-4 text-emerald-400" /> Wallet Balance
           </div>
-          <p className="mt-1.5 text-2xl font-bold text-emerald-300">৳{walletBDT} BDT</p>
+          <p className="mt-1.5 text-2xl font-bold text-emerald-300 sm:text-3xl">৳{walletBDT} BDT</p>
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900 p-3.5 sm:p-4">
+        <div className="rounded-2xl border border-sky-500/20 bg-gradient-to-br from-slate-900 to-sky-950/20 p-4">
           <div className="flex items-center gap-1.5 text-xs text-slate-400">
             <CreditCard className="h-4 w-4 text-sky-400" /> Subscription
           </div>
@@ -225,36 +225,16 @@ export function BillingPanel({
               : "No expiry"}
           </p>
         </div>
-
-        <div className="col-span-2 flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 p-3.5 sm:col-span-1 sm:p-4">
-          <div className="text-xs">
-            <p className="text-slate-400">Need balance?</p>
-            <button
-              type="button"
-              onClick={() => setSubTab("add_balance")}
-              className="mt-1 inline-flex items-center gap-1 font-semibold text-pink-300 hover:underline"
-            >
-              <PlusCircle className="h-3.5 w-3.5" /> Add via bKash
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => void loadData()}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-          >
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh
-          </button>
-        </div>
       </div>
 
-      {/* Mobile-First Sub-Tabs */}
-      <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-slate-900 p-1 text-xs">
+      {/* Compact Modern Pill Sub-Tabs */}
+      <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-900/90 p-1 text-xs sm:inline-flex sm:w-auto">
         <button
           type="button"
           onClick={() => setSubTab("subscription")}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 font-semibold transition ${
+          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 font-semibold transition ${
             subTab === "subscription"
-              ? "bg-emerald-600 text-white"
+              ? "bg-emerald-600 text-white shadow-sm"
               : "text-slate-400 hover:text-slate-200"
           }`}
         >
@@ -263,9 +243,9 @@ export function BillingPanel({
         <button
           type="button"
           onClick={() => setSubTab("add_balance")}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 font-semibold transition ${
+          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 font-semibold transition ${
             subTab === "add_balance"
-              ? "bg-pink-600 text-white"
+              ? "bg-pink-600 text-white shadow-sm"
               : "text-slate-400 hover:text-slate-200"
           }`}
         >
@@ -274,9 +254,9 @@ export function BillingPanel({
         <button
           type="button"
           onClick={() => setSubTab("history")}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 font-semibold transition ${
+          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 font-semibold transition ${
             subTab === "history"
-              ? "bg-sky-600 text-white"
+              ? "bg-sky-600 text-white shadow-sm"
               : "text-slate-400 hover:text-slate-200"
           }`}
         >
