@@ -11,9 +11,11 @@ import {
   FolderDown,
   Image as ImageIcon,
   Lock,
+  Mail,
+  Pause,
   Play,
-  Smartphone,
   Square,
+  Square as SquareIcon,
   X,
 } from "lucide-react";
 import { API_BASE, ensureApiBase, formatBytes, getToken } from "@/lib/api";
@@ -34,6 +36,11 @@ interface AlbumResponse {
   files: AlbumFile[];
 }
 
+interface LinkedGmailAccount {
+  id: string;
+  email: string;
+}
+
 interface DirectoryHandleLike {
   getFileHandle: (
     name: string,
@@ -46,7 +53,17 @@ interface DirectoryHandleLike {
   }>;
 }
 
-const GALLERY_BATCH_SIZE = 10;
+interface BatchDownloadState {
+  mode: "browser" | "folder";
+  files: AlbumFile[];
+  nextIndex: number;
+  done: number;
+  total: number;
+  currentName: string;
+  status: "running" | "paused" | "completed" | "stopped";
+  dirHandle?: DirectoryHandleLike;
+  usedNames: Map<string, number>;
+}
 
 export default function SharedAlbumPage() {
   const params = useParams<{ token: string }>();
@@ -56,32 +73,44 @@ export default function SharedAlbumPage() {
   const [password, setPassword] = useState("");
   const [activeFile, setActiveFile] = useState<AlbumFile | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [savingProgress, setSavingProgress] = useState<{
-    done: number;
-    total: number;
-    label: string;
-  } | null>(null);
-  const cancelSaveRef = useRef(false);
 
-  const [hasFolderPicker, setHasFolderPicker] = useState(false);
+  const [batch, setBatch] = useState<BatchDownloadState | null>(null);
+  const batchAbortRef = useRef<AbortController | null>(null);
+  const batchReasonRef = useRef<"pause" | "stop" | null>(null);
+
   const [isMobileDevice, setIsMobileDevice] = useState(false);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
-
-  const [galleryBatchIndex, setGalleryBatchIndex] = useState(0);
-  const [galleryPendingFiles, setGalleryPendingFiles] = useState<AlbumFile[] | null>(null);
+  const [gmailAccounts, setGmailAccounts] = useState<LinkedGmailAccount[]>([]);
+  const [selectedGmailId, setSelectedGmailId] = useState("");
 
   const [importingVault, setImportingVault] = useState(false);
+  const [importingGmail, setImportingGmail] = useState(false);
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const win = window as unknown as { showDirectoryPicker?: unknown };
     const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
     setIsMobileDevice(mobile);
-    setHasFolderPicker(typeof win.showDirectoryPicker === "function" && !mobile);
-    setIsLoggedIn(Boolean(getToken()));
+
+    const authToken = getToken();
+    setIsLoggedIn(Boolean(authToken));
+    if (authToken) {
+      ensureApiBase()
+        .then((base) =>
+          fetch(`${base}/migrate/accounts`, {
+            headers: { Authorization: `Bearer ${authToken}` },
+          })
+        )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { accounts?: LinkedGmailAccount[] } | null) => {
+          const list = data?.accounts || [];
+          setGmailAccounts(list);
+          if (list.length > 0) setSelectedGmailId(list[0].id);
+        })
+        .catch(() => {});
+    }
   }, []);
 
   const loadAlbum = useCallback(
@@ -147,153 +176,173 @@ export default function SharedAlbumPage() {
     }
   };
 
-  // Desktop: Pick ONE folder via showDirectoryPicker and write all files silently (zero popups!)
-  const handleSaveToFolder = async (filesToSave: AlbumFile[]) => {
+  // Resumable batch runner for both "Download" (browser Downloads folder) and "Save to Folder"
+  const runBatchDownload = async (state: BatchDownloadState) => {
+    const controller = new AbortController();
+    batchAbortRef.current = controller;
+    batchReasonRef.current = null;
+
+    setBatch({ ...state, status: "running" });
+
+    try {
+      for (let i = state.nextIndex; i < state.files.length; i++) {
+        if (controller.signal.aborted) return;
+
+        const f = state.files[i];
+        setBatch((prev) =>
+          prev
+            ? {
+                ...prev,
+                nextIndex: i,
+                done: i,
+                currentName: f.name,
+                status: "running",
+              }
+            : null
+        );
+
+        const res = await fetch(fileUrl(f.id, false), { signal: controller.signal });
+        if (res.ok) {
+          const blob = await res.blob();
+
+          if (state.mode === "folder" && state.dirHandle) {
+            let safeName = f.name.replace(/[\\/:*?"<>|]/g, "_");
+            const count = state.usedNames.get(safeName) ?? 0;
+            state.usedNames.set(safeName, count + 1);
+            if (count > 0) {
+              const dot = safeName.lastIndexOf(".");
+              safeName =
+                dot > 0
+                  ? `${safeName.slice(0, dot)}-${count + 1}${safeName.slice(dot)}`
+                  : `${safeName}-${count + 1}`;
+            }
+            const fileHandle = await state.dirHandle.getFileHandle(safeName, { create: true });
+            const writable = await fileHandle.createWritable();
+            await writable.write(blob);
+            await writable.close();
+          } else {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = f.name;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1500);
+            if (i < state.files.length - 1) {
+              await new Promise((r) => setTimeout(r, 250));
+            }
+          }
+        }
+
+        state.nextIndex = i + 1;
+        setBatch((prev) =>
+          prev ? { ...prev, nextIndex: i + 1, done: i + 1 } : null
+        );
+      }
+
+      setBatch((prev) =>
+        prev ? { ...prev, done: state.files.length, status: "completed", currentName: "" } : null
+      );
+      setNotice(
+        state.mode === "folder"
+          ? `Saved ${state.files.length} file(s) silently into your chosen folder.`
+          : `Downloaded ${state.files.length} file(s) to your Downloads folder.`
+      );
+    } catch (err) {
+      if ((err as Error).name === "AbortError") {
+        const reason = batchReasonRef.current;
+        setBatch((prev) =>
+          prev ? { ...prev, status: reason === "pause" ? "paused" : "stopped" } : null
+        );
+        return;
+      }
+      setNotice(`Download interrupted: ${(err as Error).message}`);
+      setBatch((prev) => (prev ? { ...prev, status: "paused" } : null));
+    } finally {
+      batchAbortRef.current = null;
+    }
+  };
+
+  const handleStartBrowserDownload = (filesToSave: AlbumFile[]) => {
     if (filesToSave.length === 0) return;
     setNotice(null);
+    if (batchAbortRef.current) {
+      batchReasonRef.current = "stop";
+      batchAbortRef.current.abort();
+    }
+    void runBatchDownload({
+      mode: "browser",
+      files: filesToSave,
+      nextIndex: 0,
+      done: 0,
+      total: filesToSave.length,
+      currentName: filesToSave[0].name,
+      status: "running",
+      usedNames: new Map(),
+    });
+  };
+
+  const handleStartFolderSave = async (filesToSave: AlbumFile[]) => {
+    if (filesToSave.length === 0) return;
+    setNotice(null);
+
     const picker = (
       window as unknown as {
         showDirectoryPicker?: (opts?: { mode?: "read" | "readwrite" }) => Promise<DirectoryHandleLike>;
       }
     ).showDirectoryPicker;
 
-    if (!picker) return;
+    if (typeof picker !== "function") {
+      setNotice(
+        "Your browser (Brave/Firefox) disables direct folder access by default. Use Chrome/Edge, enable brave://flags/#file-system-access-api in Brave, or use Download .ZIP."
+      );
+      return;
+    }
 
     let dirHandle: DirectoryHandleLike;
     try {
       dirHandle = await picker({ mode: "readwrite" });
     } catch {
-      return; // User cancelled folder picker
-    }
-
-    cancelSaveRef.current = false;
-    setSavingProgress({ done: 0, total: filesToSave.length, label: "Saving to folder" });
-
-    const usedNames = new Map<string, number>();
-    let saved = 0;
-    try {
-      for (let i = 0; i < filesToSave.length; i++) {
-        if (cancelSaveRef.current) break;
-        const f = filesToSave[i];
-        const res = await fetch(fileUrl(f.id, false));
-        if (!res.ok) continue;
-        const blob = await res.blob();
-
-        let safeName = f.name.replace(/[\\/:*?"<>|]/g, "_");
-        const count = usedNames.get(safeName) ?? 0;
-        usedNames.set(safeName, count + 1);
-        if (count > 0) {
-          const dot = safeName.lastIndexOf(".");
-          safeName =
-            dot > 0
-              ? `${safeName.slice(0, dot)}-${count + 1}${safeName.slice(dot)}`
-              : `${safeName}-${count + 1}`;
-        }
-
-        const fileHandle = await dirHandle.getFileHandle(safeName, { create: true });
-        const writable = await fileHandle.createWritable();
-        await writable.write(blob);
-        await writable.close();
-        saved += 1;
-        setSavingProgress({ done: i + 1, total: filesToSave.length, label: "Saving to folder" });
-      }
-      if (!cancelSaveRef.current) {
-        setNotice(`Saved ${saved} file(s) silently into your selected folder.`);
-      }
-    } catch (err) {
-      setNotice(`Folder save interrupted: ${(err as Error).message}`);
-    } finally {
-      setSavingProgress(null);
-    }
-  };
-
-  // Mobile: Save directly to Phone Gallery via Web Share API (batched) or direct download fallback
-  const handleSaveToGalleryBatch = async (filesToSave: AlbumFile[], startIdx = 0) => {
-    if (filesToSave.length === 0) return;
-    setNotice(null);
-    const slice = filesToSave.slice(startIdx, startIdx + GALLERY_BATCH_SIZE);
-    if (slice.length === 0) {
-      setGalleryPendingFiles(null);
-      setGalleryBatchIndex(0);
       return;
     }
 
-    cancelSaveRef.current = false;
-    setSavingProgress({
-      done: 0,
-      total: slice.length,
-      label: `Preparing gallery batch`,
-    });
-
-    try {
-      const prepared: File[] = [];
-      for (let i = 0; i < slice.length; i++) {
-        if (cancelSaveRef.current) break;
-        const f = slice[i];
-        const res = await fetch(fileUrl(f.id, false));
-        if (res.ok) {
-          const blob = await res.blob();
-          prepared.push(new File([blob], f.name, { type: f.mime_type || blob.type }));
-        }
-        setSavingProgress({
-          done: i + 1,
-          total: slice.length,
-          label: `Preparing gallery batch`,
-        });
-      }
-      setSavingProgress(null);
-
-      if (cancelSaveRef.current || prepared.length === 0) return;
-
-      const nav = navigator as Navigator & {
-        canShare?: (data: { files?: File[] }) => boolean;
-      };
-      if (typeof nav.share === "function" && nav.canShare?.({ files: prepared })) {
-        await nav.share({
-          files: prepared,
-          title: album?.title || "Shared Album",
-        });
-        const nextIdx = startIdx + GALLERY_BATCH_SIZE;
-        if (nextIdx < filesToSave.length) {
-          setGalleryPendingFiles(filesToSave);
-          setGalleryBatchIndex(nextIdx);
-          setNotice(
-            `Batch saved! Tap "Next Gallery Batch" to save ${Math.min(
-              GALLERY_BATCH_SIZE,
-              filesToSave.length - nextIdx
-            )} more.`
-          );
-        } else {
-          setGalleryPendingFiles(null);
-          setGalleryBatchIndex(0);
-          setNotice(`All ${filesToSave.length} item(s) sent to your phone gallery!`);
-        }
-        return;
-      }
-
-      // Fallback if Web Share with files isn't supported on this mobile browser
-      if (filesToSave.length > 5) {
-        setNotice("Your browser blocks bulk gallery share. Use Download .ZIP for fast 1-tap save.");
-        return;
-      }
-      for (const file of prepared) {
-        const url = URL.createObjectURL(file);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = file.name;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1500);
-        await new Promise((r) => setTimeout(r, 350));
-      }
-    } catch (err) {
-      if ((err as Error).name !== "AbortError") {
-        setNotice((err as Error).message);
-      }
-    } finally {
-      setSavingProgress(null);
+    if (batchAbortRef.current) {
+      batchReasonRef.current = "stop";
+      batchAbortRef.current.abort();
     }
+    void runBatchDownload({
+      mode: "folder",
+      files: filesToSave,
+      nextIndex: 0,
+      done: 0,
+      total: filesToSave.length,
+      currentName: filesToSave[0].name,
+      status: "running",
+      dirHandle,
+      usedNames: new Map(),
+    });
+  };
+
+  const handlePauseBatch = () => {
+    if (batchAbortRef.current) {
+      batchReasonRef.current = "pause";
+      batchAbortRef.current.abort();
+    }
+  };
+
+  const handleResumeBatch = () => {
+    if (!batch || batch.status !== "paused") return;
+    void runBatchDownload(batch);
+  };
+
+  const handleStopBatch = () => {
+    if (batchAbortRef.current) {
+      batchReasonRef.current = "stop";
+      batchAbortRef.current.abort();
+      return;
+    }
+    setBatch(null);
   };
 
   // Logged-in Dshare User: Server-to-Server Import directly into My Vault & Photos
@@ -331,6 +380,46 @@ export default function SharedAlbumPage() {
       setNotice((err as Error).message);
     } finally {
       setImportingVault(false);
+    }
+  };
+
+  // Logged-in Dshare User: Copy album directly into a selected connected Gmail's Drive
+  const handleImportToGmailDrive = async (idsToImport: string[]) => {
+    const authToken = getToken();
+    if (!authToken || !token || !selectedGmailId) return;
+    setImportingGmail(true);
+    setNotice(null);
+    setImportSuccess(null);
+    try {
+      const base = await ensureApiBase();
+      const res = await fetch(`${base}/a/${token}/import-gmail`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          account_id: selectedGmailId,
+          password: password || undefined,
+          file_ids: idsToImport.length > 0 ? idsToImport : undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        imported_count?: number;
+        email?: string;
+        folder_name?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Gmail Drive copy failed");
+      }
+      setNotice(
+        `Copied ${data.imported_count ?? 0} item(s) directly to ${data.email}'s Google Drive folder "${data.folder_name || "Shared Album"}"!`
+      );
+    } catch (err) {
+      setNotice((err as Error).message);
+    } finally {
+      setImportingGmail(false);
     }
   };
 
@@ -418,69 +507,33 @@ export default function SharedAlbumPage() {
             {allSelected ? (
               <CheckSquare className="h-3.5 w-3.5 text-sky-400" />
             ) : (
-              <Square className="h-3.5 w-3.5" />
+              <SquareIcon className="h-3.5 w-3.5" />
             )}
             {allSelected ? "Clear" : "Select All"}
           </button>
 
-          {savingProgress ? (
+          {/* Direct Download (Desktop & Mobile Downloads folder, no warning/limit) */}
+          <button
+            type="button"
+            onClick={() => handleStartBrowserDownload(targetFiles)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {selectedFiles.length > 0
+              ? `Download (${selectedFiles.length})`
+              : `Download (${album.files.length})`}
+          </button>
+
+          {/* Desktop: Always visible Save to Folder */}
+          {!isMobileDevice && (
             <button
               type="button"
-              onClick={() => {
-                cancelSaveRef.current = true;
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
+              onClick={() => void handleStartFolderSave(targetFiles)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-600/30"
             >
-              {savingProgress.label} {savingProgress.done}/{savingProgress.total} (Cancel)
+              <FolderDown className="h-3.5 w-3.5" />
+              Save to Folder
             </button>
-          ) : (
-            <>
-              {/* Desktop: Silent 1-click folder save (no popup per file) */}
-              {hasFolderPicker && (
-                <button
-                  type="button"
-                  onClick={() => void handleSaveToFolder(targetFiles)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-                >
-                  <FolderDown className="h-3.5 w-3.5" />
-                  {selectedFiles.length > 0
-                    ? `Save Selected to Folder (${selectedFiles.length})`
-                    : `Save to Folder (${album.files.length})`}
-                </button>
-              )}
-
-              {/* Mobile: Save directly to Phone Gallery */}
-              {isMobileDevice && (
-                galleryPendingFiles ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleSaveToGalleryBatch(galleryPendingFiles, galleryBatchIndex)
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-                  >
-                    <Smartphone className="h-3.5 w-3.5" />
-                    Next Gallery Batch ({galleryBatchIndex + 1}–
-                    {Math.min(
-                      galleryBatchIndex + GALLERY_BATCH_SIZE,
-                      galleryPendingFiles.length
-                    )}
-                    )
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveToGalleryBatch(targetFiles, 0)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-                  >
-                    <Smartphone className="h-3.5 w-3.5" />
-                    {selectedFiles.length > 0
-                      ? `Save to Gallery (${selectedFiles.length})`
-                      : `Save to Gallery (${album.files.length})`}
-                  </button>
-                )
-              )}
-            </>
           )}
 
           {/* Fast single-file .ZIP download */}
@@ -505,11 +558,105 @@ export default function SharedAlbumPage() {
                 ? "Importing..."
                 : selectedFiles.length > 0
                   ? `Import Selected to Vault (${selectedFiles.length})`
-                  : "Import Album to My Vault"}
+                  : "Import to My Vault"}
             </button>
+          )}
+
+          {/* Logged-in Dshare User: Copy straight to connected Gmail Drive */}
+          {isLoggedIn && gmailAccounts.length > 0 && (
+            <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 p-1">
+              <Mail className="ml-1.5 h-3.5 w-3.5 text-sky-400" />
+              <select
+                value={selectedGmailId}
+                onChange={(e) => setSelectedGmailId(e.target.value)}
+                className="bg-transparent text-xs text-slate-200 focus:outline-none"
+              >
+                {gmailAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id} className="bg-slate-900 text-slate-100">
+                    {acc.email}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={importingGmail}
+                onClick={() => void handleImportToGmailDrive(selectedFiles.map((f) => f.id))}
+                className="rounded-md bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                {importingGmail ? "Copying..." : "Save to Gmail Drive"}
+              </button>
+            </div>
           )}
         </div>
       </header>
+
+      {/* Live Batch Download Progress Bar with Pause / Resume / Stop */}
+      {batch && (
+        <section className="rounded-2xl border border-emerald-500/30 bg-slate-900 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="min-w-0">
+              <span className="font-semibold text-slate-100">
+                {batch.mode === "folder" ? "Saving to Folder" : "Downloading"}:{" "}
+                {batch.done} / {batch.total} ({Math.round((batch.done / Math.max(1, batch.total)) * 100)}%)
+              </span>
+              {batch.currentName && batch.status === "running" && (
+                <p className="truncate text-[11px] text-slate-400">{batch.currentName}</p>
+              )}
+              {batch.status === "paused" && (
+                <p className="text-[11px] text-amber-300">Paused at item {batch.nextIndex + 1}</p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {batch.status === "running" && (
+                <button
+                  type="button"
+                  onClick={handlePauseBatch}
+                  className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-500/30"
+                >
+                  <Pause className="h-3.5 w-3.5" /> Pause
+                </button>
+              )}
+              {batch.status === "paused" && (
+                <button
+                  type="button"
+                  onClick={handleResumeBatch}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+                >
+                  <Play className="h-3.5 w-3.5" /> Resume
+                </button>
+              )}
+              {(batch.status === "running" || batch.status === "paused") && (
+                <button
+                  type="button"
+                  onClick={handleStopBatch}
+                  className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-500"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" /> Stop
+                </button>
+              )}
+              {(batch.status === "completed" || batch.status === "stopped") && (
+                <button
+                  type="button"
+                  onClick={() => setBatch(null)}
+                  className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
+                >
+                  Close
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div
+              className={`h-full transition-all ${
+                batch.status === "paused" ? "bg-amber-400" : "bg-emerald-400"
+              }`}
+              style={{ width: `${Math.round((batch.done / Math.max(1, batch.total)) * 100)}%` }}
+            />
+          </div>
+        </section>
+      )}
 
       {notice && (
         <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-2 text-xs text-sky-200">

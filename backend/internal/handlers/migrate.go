@@ -1465,3 +1465,94 @@ func (h *MigrateHandler) runMasterLinkImport(
 
 	_ = h.Store.FinishMigrationJob(ctx, jobID, "completed", nil, nil)
 }
+
+type importAlbumToGmailRequest struct {
+	AccountID string   `json:"account_id"`
+	Password  string   `json:"password"`
+	FileIDs   []string `json:"file_ids"`
+}
+
+// ImportAlbumToGmail copies a shared album directly into one of the user's connected Gmail Drives.
+func (h *MigrateHandler) ImportAlbumToGmail(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	token := chi.URLParam(r, "token")
+
+	var req importAlbumToGmailRequest
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.AccountID) == "" {
+		writeError(w, http.StatusBadRequest, "account_id is required")
+		return
+	}
+
+	destSess, ok := h.getSession(strings.TrimSpace(req.AccountID), uid)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "connected gmail session expired; reconnect in Import tab")
+		return
+	}
+
+	if req.Password != "" && r.Header.Get("X-Share-Password") == "" {
+		r.Header.Set("X-Share-Password", req.Password)
+	}
+	sh := &ShareHandler{Store: h.Store, Drive: h.Drive}
+	album, statusCode, errMsg := sh.verifyAlbumAccess(r, token)
+	if statusCode != http.StatusOK {
+		writeError(w, statusCode, errMsg)
+		return
+	}
+
+	selected := make(map[string]struct{}, len(req.FileIDs))
+	for _, id := range req.FileIDs {
+		if id != "" {
+			selected[id] = struct{}{}
+		}
+	}
+
+	var toCopy []db.FileRecord
+	for _, f := range album.Files {
+		if len(selected) > 0 {
+			if _, exists := selected[f.ID]; !exists {
+				continue
+			}
+		}
+		toCopy = append(toCopy, f)
+	}
+	if len(toCopy) == 0 {
+		writeError(w, http.StatusBadRequest, "no files selected to copy")
+		return
+	}
+
+	adminToken, err := h.Drive.GetAccessToken(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "failed to obtain vault drive token")
+		return
+	}
+
+	folderName := strings.TrimSpace(album.Album.Title)
+	if folderName == "" {
+		folderName = "Shared Album"
+	}
+	destFolderID, err := h.createFolderWithToken(r.Context(), destSess.AccessToken, folderName, "root")
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "failed to create folder in destination Gmail Drive")
+		return
+	}
+
+	copied := 0
+	for _, f := range toCopy {
+		permID, permErr := h.grantTempReaderForEmail(r.Context(), adminToken, f.DriveFileID, destSess.Email)
+		if permErr != nil {
+			continue
+		}
+		_, copyErr := h.copyFileWithToken(r.Context(), destSess.AccessToken, f.DriveFileID, f.Name, destFolderID)
+		_ = h.revokeTempReader(context.Background(), adminToken, f.DriveFileID, permID)
+		if copyErr == nil {
+			copied++
+		}
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"status":         "copied",
+		"email":          destSess.Email,
+		"folder_name":    folderName,
+		"imported_count": copied,
+	})
+}
