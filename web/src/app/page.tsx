@@ -496,6 +496,8 @@ export default function HomePage() {
             void loadFiles(currentFolderId);
             void refreshProfile();
           }}
+          onViewVault={() => switchTab("vault")}
+          onViewPhotos={() => switchTab("photos")}
         />
       ) : activeTab === "shares" ? (
         <MySharesPanel />

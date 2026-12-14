@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CloudDownload,
   Download,
+  ExternalLink,
   File as FileIcon,
   FileArchive,
   Folder,
@@ -59,7 +60,15 @@ interface ZipImportState {
   error?: string;
 }
 
-export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
+export function MigrationPanel({
+  onComplete,
+  onViewVault,
+  onViewPhotos,
+}: {
+  onComplete: () => void;
+  onViewVault: () => void;
+  onViewPhotos: () => void;
+}) {
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [destMode, setDestMode] = useState<"vault" | "gmail">("vault");
@@ -469,6 +478,15 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
                       Stop
                     </button>
                   )}
+                  {zipState.status === "completed" && (
+                    <button
+                      type="button"
+                      onClick={onViewPhotos}
+                      className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                    >
+                      View in Photos <ArrowRight className="h-3 w-3" />
+                    </button>
+                  )}
                 </div>
               </div>
               {zipState.total > 0 && (
@@ -707,6 +725,45 @@ export function MigrationPanel({ onComplete }: { onComplete: () => void }) {
                 >
                   <Square className="h-3.5 w-3.5 fill-current" /> Stop
                 </button>
+              )}
+              {activeJob.status === "completed" && (
+                activeJob.source_email.includes(" -> ") ? (
+                  <div className="flex items-center gap-2">
+                    {(() => {
+                      const destEmail = activeJob.source_email.split(" -> ")[1]?.trim();
+                      const destAcc = accounts.find((a) => a.email === destEmail);
+                      return destAcc ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSessionId(destAcc.session_id);
+                            setCrumbs([{ id: "root", name: "My Drive" }]);
+                            void loadSourceFolder(destAcc.session_id, "root");
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500"
+                        >
+                          View in {destEmail}
+                        </button>
+                      ) : null;
+                    })()}
+                    <a
+                      href="https://drive.google.com/drive/my-drive"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      Open Drive <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onViewVault}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    View in Vault <ArrowRight className="h-3 w-3" />
+                  </button>
+                )
               )}
             </div>
           </div>
