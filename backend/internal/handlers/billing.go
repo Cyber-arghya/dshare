@@ -284,7 +284,11 @@ func (h *BillingHandler) SubmitBkashPayment(w http.ResponseWriter, r *http.Reque
 
 	p, matched, err := h.Store.SubmitBkashPayment(r.Context(), uid, req.Days, req.AmountBDT, trxID, senderPhone, proofDriveFileID)
 	if err != nil {
-		writeError(w, http.StatusConflict, "this TrxID has already been submitted or could not be saved")
+		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "23505") {
+			writeError(w, http.StatusConflict, "this TrxID has already been submitted")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("failed to save payment: %v", err))
 		return
 	}
 

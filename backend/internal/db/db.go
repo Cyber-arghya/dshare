@@ -1576,6 +1576,12 @@ func (s *PgStore) SubmitBkashPayment(ctx context.Context, userID string, days, a
 		status = "verified"
 	}
 
+	var verifiedAt *time.Time
+	if matched {
+		now := time.Now().UTC()
+		verifiedAt = &now
+	}
+
 	var sp, pf *string
 	if normSender != "" {
 		sp = &normSender
@@ -1585,9 +1591,9 @@ func (s *PgStore) SubmitBkashPayment(ctx context.Context, userID string, days, a
 	}
 	err = tx.QueryRow(ctx,
 		`INSERT INTO payments (user_id, days_added, amount_bdt, method, trx_id, sender_phone, proof_drive_file_id, status, verified_at)
-		 VALUES ($1, $2, $3, 'bkash', $4, $5, $6, $7, CASE WHEN $7 = 'verified' THEN TIMEZONE('utc', NOW()) ELSE NULL END)
+		 VALUES ($1, $2, $3, 'bkash', $4, $5, $6, $7, $8)
 		 RETURNING id, user_id, days_added, amount_bdt, method, trx_id, sender_phone, proof_drive_file_id, status, verified_at, created_at`,
-		userID, days, amountBDT, trxID, sp, pf, status,
+		userID, days, amountBDT, trxID, sp, pf, status, verifiedAt,
 	).Scan(&p.ID, &p.UserID, &p.DaysAdded, &p.AmountBDT, &p.Method, &p.TrxID, &p.SenderPhone, &p.ProofDriveFileID, &p.Status, &p.VerifiedAt, &p.CreatedAt)
 	if err != nil {
 		return nil, false, err

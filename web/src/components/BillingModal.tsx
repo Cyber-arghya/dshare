@@ -99,10 +99,11 @@ export function BillingModal({
         onUpdated();
       } else {
         setStatusMsg(
-          "Payment submitted! Waiting for bKash SMS auto-verification or Admin review."
+          "Payment submitted! Waiting in verification queue (auto-verifies in background)."
         );
       }
       await loadBilling();
+      setTimeout(() => onClose(), 1200);
     } catch (err) {
       setError((err as Error).message);
     } finally {
