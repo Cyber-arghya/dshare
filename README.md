@@ -1,13 +1,26 @@
-# Dshare — 5TB Private Cloud & Encrypted File Sharing
+# Dshare — 5TB Private Cloud, Photo Vault & Multi-Gmail Migration Engine
 
-Self-hosted multi-user private cloud powered by **Go**, **Next.js**, **PostgreSQL**, and **Google Drive API v3**. Designed to run on minimal hardware (any \$4 VPS, Raspberry Pi, or headless Ubuntu laptop) with zero-RAM-buffered direct resumable uploads.
+Self-hosted multi-user private cloud powered by **Go**, **Next.js 15**, **PostgreSQL**, and **Google Drive API v3**. Designed to run on minimal hardware (any \$4 VPS, Raspberry Pi, or headless Ubuntu laptop) with zero-RAM-buffered direct resumable uploads.
+
+For full architectural context, codebase map, engineering invariants, and user manual, see [`project.md`](project.md).
 
 ## Features
 - **Zero-Trust Multi-User Isolation:** Each user gets an isolated root folder inside `PrivateCloud_Users` on Google Drive and strict row-level ownership checks in PostgreSQL.
 - **Direct Chunked Resumable Uploads:** 4MB chunks upload directly from browser/mobile to Google Drive (`www.googleapis.com`), never passing through server RAM.
-- **Multi-User Admin Console:** System pool stats, per-user storage quota editing, user suspend/activate, user deletion, and invite code management.
-- **First-Run Web Setup Wizard:** Configure your Admin account and connect Google Drive OAuth2 directly from the browser UI.
-- **Encrypted & Expiring Share Links:** Generate short links with optional Argon2id passwords and expiration timestamps.
+- **Global Background Transfers (`TransferDrawer`):** Uploads, Takeout ZIP imports, and server migrations continue running across tab switches with **Pause / Resume / Stop**, byte-level chunk resume, and automatic resume on network reconnect.
+- **Mac-Style File Manager & Recycle Bin:** Folder breadcrumbs, mouse back/forward navigation, drag-and-drop upload to any folder, `Ctrl+C` / `Ctrl+V` paste upload, cut/copy/paste, rename, star, search, right-click context menu, and soft-delete Recycle Bin.
+- **Google Photos-Style `Photos` Timeline:** Date-grouped media grid (`TODAY`, `YESTERDAY`, `Month Year` via `taken_at`), `All | Photos | Videos` filters, bulk delete, and **Share as Album**.
+- **Dedicated `Albums` Tab & `My Shares`:** Create, rename, curate (`+ Add Photos / Videos`, multi-select `Remove from Album`), share, and revoke both **File Share Links** (`/s/<token>`) and **Album Share Links** (`/a/<token>`).
+- **Rich Public Album Viewer (`/a/<token>`):**
+  - Password & expiration protection, full-screen photo/video preview, multi-select & Select All.
+  - **`Download`:** Resumable sequential download with live progress bar + **Pause / Resume / Stop**.
+  - **`Save to Folder` (Desktop):** Pick one folder once via File System Access API (`Chrome/Edge`) and save silently with zero repeated popups.
+  - **`Download .ZIP`:** Streaming `.zip` archive (`zip.Store`, zero temp disk/RAM).
+  - **`Import to My Vault` & `Save to Gmail Drive`:** Logged-in Dshare users can server-to-server copy albums straight into their own Vault or connected Gmail Drive.
+- **Multi-Gmail Migration & Google Takeout Importer:**
+  - **Takeout `.zip` Import:** Streams ZIP64 archives directly in browser, reads `.json` `photoTakenTime` into `taken_at` without uploading `.json` clutter, and deduplicates via SHA-256 hash check.
+  - **Safe Drive Link & Secondary Gmail OAuth:** Browse secondary Gmail Drives, download to PC, import to **5TB Vault** or **Direct Gmail -> Gmail Transfer** with **Pause / Resume / Stop / Delete** job controls.
+- **Multi-User Admin Console & Setup Wizard:** First-run browser Setup Wizard, per-user storage quota editing, user suspend/activate/delete, and one-time invite tokens.
 
 ## Quick Self-Host Deployment (Docker + GHCR)
 
@@ -25,7 +38,7 @@ Self-hosted multi-user private cloud powered by **Go**, **Next.js**, **PostgreSQ
 3. Open `http://localhost:3000` (or your Cloudflare Tunnel domain) to complete the **First-Time Setup Wizard** in your browser.
 
 ## Local Development (Without Docker)
-- **Database:** Run `db/schema.sql` in PostgreSQL 16+.
+- **Database:** Run [`db/schema.sql`](db/schema.sql) in PostgreSQL 16+.
 - **Backend:**
   ```bash
   cd backend
