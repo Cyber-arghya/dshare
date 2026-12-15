@@ -998,7 +998,7 @@ func (s *PgStore) ProcessBillingGraceAndSuspensions(ctx context.Context) error {
 	sRows, err := s.pool.Query(ctx,
 		`UPDATE users
 		 SET billing_status = 'suspended_unpaid', is_active = FALSE
-		 WHERE role <> 'admin' AND billing_status IN ('active', 'grace')
+		 WHERE role <> 'admin' AND billing_status IN ('active', 'grace', 'free')
 		   AND next_payment_at IS NOT NULL AND next_payment_at < TIMEZONE('utc', NOW())
 		 RETURNING id, email`,
 	)

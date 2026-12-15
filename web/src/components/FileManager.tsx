@@ -171,6 +171,19 @@ export function FileManager({
     setSelectedIds(new Set());
   }, [currentFolder.id]);
 
+  // Sync clipboard copied from PhotosPanel
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem("dshare_vault_clipboard");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { mode: "cut" | "copy"; items: FileItem[] };
+        if (parsed?.items?.length) setClipboard(parsed);
+      }
+    } catch {
+      // ignore invalid storage
+    }
+  }, []);
+
   const pasteClipboardTo = async (targetFolderId: string | null) => {
     if (!clipboard || clipboard.items.length === 0) return;
     const { mode, items } = clipboard;

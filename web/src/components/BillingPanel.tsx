@@ -17,7 +17,7 @@ import {
   Wallet,
   XCircle,
 } from "lucide-react";
-import { apiFetch, ensureApiBase, getToken, User } from "@/lib/api";
+import { apiFetch, ensureApiBase, getSubscriptionSummary, getToken, User } from "@/lib/api";
 import type { BillingPlan, PaymentItem } from "@/components/BillingModal";
 
 export type BillingSubTab = "subscription" | "add_balance" | "transfer" | "history";
@@ -262,14 +262,17 @@ export function BillingPanel({
           <div className="flex items-center gap-1.5 text-xs text-slate-400">
             <CreditCard className="h-4 w-4 text-sky-400" /> Subscription
           </div>
-          <p className="mt-1.5 text-lg font-bold uppercase text-slate-100 sm:text-xl">
-            {user.billing_status || "free"}
-          </p>
-          <p className="text-[11px] text-slate-400">
-            {user.next_payment_at && daysLeft !== null
-              ? `Valid until ${new Date(user.next_payment_at).toLocaleDateString()} (${daysLeft}d left)`
-              : "No expiry"}
-          </p>
+          {(() => {
+            const sub = getSubscriptionSummary(user);
+            return (
+              <>
+                <p className="mt-1.5 text-lg font-bold uppercase text-slate-100 sm:text-xl">
+                  {sub.label}
+                </p>
+                <p className="text-[11px] text-slate-400">{sub.subtitle}</p>
+              </>
+            );
+          })()}
         </div>
       </div>
 

@@ -22,6 +22,7 @@ import {
   apiFetch,
   FileItem,
   formatBytes,
+  getSubscriptionSummary,
   getToken,
   setToken,
   User,
@@ -462,10 +463,37 @@ export default function HomePage() {
                 <h1 className="truncate text-sm font-bold text-slate-100 sm:text-base">
                   Dshare Private Vault
                 </h1>
-                <p className="truncate text-[11px] text-slate-400 sm:text-xs">
-                  {user.email} · {formatBytes(user.storage_used_bytes)} /{" "}
-                  {formatBytes(user.storage_quota_bytes)} ({usedPercent}%)
-                </p>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400 sm:text-xs">
+                  <span className="truncate">
+                    {user.email} · {formatBytes(user.storage_used_bytes)} /{" "}
+                    {formatBytes(user.storage_quota_bytes)} ({usedPercent}%)
+                  </span>
+                  {(() => {
+                    const sub = getSubscriptionSummary(user);
+                    const toneCls =
+                      sub.tone === "rose"
+                        ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                        : sub.tone === "amber"
+                        ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                        : sub.tone === "sky"
+                        ? "border-sky-500/30 bg-sky-500/10 text-sky-300"
+                        : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (user.role !== "admin") {
+                            setBillingSubTab("subscription");
+                            switchTab("payments");
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${toneCls}`}
+                      >
+                        {sub.headerText}
+                      </button>
+                    );
+                  })()}
+                </div>
               </div>
             </div>
 

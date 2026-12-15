@@ -92,7 +92,7 @@ class _WalletTabState extends State<WalletTab> {
   Widget build(BuildContext context) {
     final uid = (widget.user['uid_code'] ?? '').toString();
     final wallet = widget.user['wallet_balance_bdt'] ?? 0;
-    final status = (widget.user['billing_status'] ?? 'free').toString().toUpperCase();
+    final sub = SubscriptionSummary.fromUser(widget.user);
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -131,7 +131,7 @@ class _WalletTabState extends State<WalletTab> {
                   ),
                 ),
                 const SizedBox(height: 4),
-                Text('Plan: $status', style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8))),
+                Text('Plan: ${sub.label} · ${sub.subtitle}', style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8))),
               ],
             ),
           ),

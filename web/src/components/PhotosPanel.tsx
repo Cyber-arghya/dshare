@@ -20,7 +20,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { API_BASE, apiFetch, FileItem, getToken } from "@/lib/api";
+import { API_BASE, apiFetch, ensureApiBase, FileItem, getToken } from "@/lib/api";
 import { uploadFileDirect } from "@/lib/uploader";
 import { clampFixedMenuPosition } from "@/lib/menuPos";
 import PCAutoBackupModal from "@/components/PCAutoBackupModal";
@@ -216,6 +216,65 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
   const openMenuAt = (item: FileItem, clientX: number, clientY: number) => {
     const pos = clampFixedMenuPosition(null, clientX, clientY);
     setMenu({ item, x: pos.left, y: pos.top });
+  };
+
+  const [copyToast, setCopyToast] = useState<string | null>(null);
+  const showCopyToast = (msg: string) => {
+    setCopyToast(msg);
+    setTimeout(() => setCopyToast((prev) => (prev === msg ? null : prev)), 2500);
+  };
+
+  const handleCopyItem = async (target: FileItem) => {
+    try {
+      sessionStorage.setItem(
+        "dshare_vault_clipboard",
+        JSON.stringify({ mode: "copy", items: [target] })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+    if (
+      target.mime_type.startsWith("image/") &&
+      typeof ClipboardItem !== "undefined" &&
+      navigator.clipboard?.write
+    ) {
+      try {
+        await ensureApiBase();
+        const t = getToken() || "";
+        const res = await fetch(`${API_BASE}/files/${target.id}/stream`, {
+          headers: t ? { Authorization: `Bearer ${t}` } : undefined,
+        });
+        if (res.ok) {
+          const blob = await res.blob();
+          const imgUrl = URL.createObjectURL(blob);
+          const pngBlob = await new Promise<Blob | null>((resolve) => {
+            const img = new Image();
+            img.onload = () => {
+              const canvas = document.createElement("canvas");
+              canvas.width = img.naturalWidth;
+              canvas.height = img.naturalHeight;
+              const ctx = canvas.getContext("2d");
+              ctx?.drawImage(img, 0, 0);
+              canvas.toBlob((b) => resolve(b), "image/png");
+              URL.revokeObjectURL(imgUrl);
+            };
+            img.onerror = () => {
+              URL.revokeObjectURL(imgUrl);
+              resolve(null);
+            };
+            img.src = imgUrl;
+          });
+          if (pngBlob) {
+            await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+            showCopyToast(`Copied "${target.name}" to clipboard`);
+            return;
+          }
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    showCopyToast(`Copied "${target.name}" — Paste in My Vault (Ctrl+V)`);
   };
 
   const loadPhotos = useCallback(async () => {
@@ -652,11 +711,35 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
             onClick={() => {
               const target = menu.item;
               setMenu(null);
+              void handleCopyItem(target);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Copy className="h-4 w-4 text-cyan-400" /> Copy
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
               onPreview(target, filtered);
             }}
             className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
           >
             <Eye className="h-4 w-4 text-sky-400" /> Preview
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
+              void handleCopyItem(target);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Copy className="h-4 w-4 text-cyan-400" /> Copy
           </button>
           <button
             type="button"
@@ -677,12 +760,36 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
             onClick={() => {
               const target = menu.item;
               setMenu(null);
+              void handleCopyItem(target);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Copy className="h-4 w-4 text-cyan-400" /> Copy
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
               toggleSelect(target.id);
             }}
             className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
           >
             <CheckSquare className="h-4 w-4 text-sky-400" />{" "}
             {selectedIds.has(menu.item.id) ? "Deselect" : "Select"}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
+              void handleCopyItem(target);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Copy className="h-4 w-4 text-cyan-400" /> Copy
           </button>
           <button
             type="button"
@@ -705,6 +812,18 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
               className={`h-4 w-4 text-amber-400 ${menu.item.is_starred ? "fill-amber-400" : ""}`}
             />
             {menu.item.is_starred ? "Remove Star" : "Add Star"}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
+              void handleCopyItem(target);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Copy className="h-4 w-4 text-cyan-400" /> Copy
           </button>
           <button
             type="button"
@@ -735,6 +854,18 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
             onClick={() => {
               const target = menu.item;
               setMenu(null);
+              void handleCopyItem(target);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Copy className="h-4 w-4 text-cyan-400" /> Copy
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
               void (async () => {
                 await apiFetch(`/files/${target.id}`, { method: "DELETE" });
                 await loadPhotos();
@@ -745,6 +876,11 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
           >
             <Trash2 className="h-4 w-4" /> Move to Bin
           </button>
+        </div>
+      )}
+      {copyToast && (
+        <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-cyan-500/40 bg-slate-900/95 px-4 py-2 text-xs font-medium text-cyan-200 shadow-xl">
+          {copyToast}
         </div>
       )}
     </section>

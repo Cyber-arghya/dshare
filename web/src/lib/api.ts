@@ -37,7 +37,7 @@ export interface User {
   social_link?: string | null;
   notes?: string | null;
   next_payment_at?: string | null;
-  billing_status?: "free" | "active" | "grace" | "suspended_unpaid";
+  billing_status?: "free" | "active" | "grace" | "suspended_unpaid" | "exempt";
   wallet_balance_bdt?: number;
   lifetime_paid_bdt?: number;
 }
@@ -97,4 +97,79 @@ export function formatBytes(bytes: number): string {
   const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const value = bytes / Math.pow(1024, idx);
   return `${value.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
+}
+
+export interface SubscriptionSummary {
+  label: string;
+  subtitle: string;
+  headerText: string;
+  isLifetime: boolean;
+  isSuspended: boolean;
+  daysLeft: number | null;
+  nextPayDate: string | null;
+  tone: "emerald" | "amber" | "rose" | "sky";
+}
+
+export function getSubscriptionSummary(user: User): SubscriptionSummary {
+  const isLifetime =
+    user.role === "admin" ||
+    user.billing_status === "exempt" ||
+    (user.billing_status === "free" && !user.next_payment_at);
+
+  if (isLifetime) {
+    return {
+      label: "LIFETIME FREE",
+      subtitle: "No expiry · Lifetime access",
+      headerText: "Lifetime Free",
+      isLifetime: true,
+      isSuspended: false,
+      daysLeft: null,
+      nextPayDate: null,
+      tone: "sky",
+    };
+  }
+
+  if (user.billing_status === "suspended_unpaid") {
+    return {
+      label: "SUSPENDED",
+      subtitle: "Payment overdue — Renew to unlock",
+      headerText: "Expired · Renew",
+      isLifetime: false,
+      isSuspended: true,
+      daysLeft: 0,
+      nextPayDate: user.next_payment_at
+        ? new Date(user.next_payment_at).toLocaleDateString()
+        : null,
+      tone: "rose",
+    };
+  }
+
+  if (user.next_payment_at) {
+    const ms = new Date(user.next_payment_at).getTime() - Date.now();
+    const daysLeft = Math.max(0, Math.ceil(ms / 86400000));
+    const nextPayDate = new Date(user.next_payment_at).toLocaleDateString();
+    const label = user.billing_status === "free" ? "TIMED ACCESS" : "ACTIVE";
+    const tone = daysLeft <= 0 ? "rose" : daysLeft <= 7 ? "amber" : "emerald";
+    return {
+      label,
+      subtitle: `Next payment: ${nextPayDate} (${daysLeft}d left)`,
+      headerText: `Next Pay: ${nextPayDate} (${daysLeft}d left)`,
+      isLifetime: false,
+      isSuspended: false,
+      daysLeft,
+      nextPayDate,
+      tone,
+    };
+  }
+
+  return {
+    label: (user.billing_status || "ACTIVE").toUpperCase(),
+    subtitle: "Active",
+    headerText: "Active",
+    isLifetime: false,
+    isSuspended: false,
+    daysLeft: null,
+    nextPayDate: null,
+    tone: "emerald",
+  };
 }

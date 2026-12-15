@@ -340,6 +340,12 @@ class ApiClient {
     }
   }
 
+  Future<void> copyFile(String id, {String? parentFolderId}) async {
+    await postJson('/files/$id/copy', {
+      if (parentFolderId != null) 'parent_folder_id': parentFolderId,
+    });
+  }
+
   String streamUrl(String fileId) => '$baseUrl/files/$fileId/stream';
 
   String thumbUrl(String fileId) => '$baseUrl/files/$fileId/thumbnail';
@@ -390,4 +396,82 @@ String formatBytes(num bytes) {
     idx++;
   }
   return '${v.toStringAsFixed(idx == 0 ? 0 : 1)} ${units[idx]}';
+}
+
+class SubscriptionSummary {
+  final String label;
+  final String subtitle;
+  final String headerText;
+  final bool isLifetime;
+  final bool isSuspended;
+  final int? daysLeft;
+
+  const SubscriptionSummary({
+    required this.label,
+    required this.subtitle,
+    required this.headerText,
+    required this.isLifetime,
+    required this.isSuspended,
+    required this.daysLeft,
+  });
+
+  factory SubscriptionSummary.fromUser(Map<String, dynamic> user) {
+    final role = (user['role'] ?? 'user').toString();
+    final status = (user['billing_status'] ?? 'free').toString();
+    final nextRaw = user['next_payment_at']?.toString();
+    final nextDt = nextRaw != null && nextRaw.isNotEmpty
+        ? DateTime.tryParse(nextRaw)?.toLocal()
+        : null;
+
+    final isLifetime =
+        role == 'admin' || status == 'exempt' || (status == 'free' && nextDt == null);
+    if (isLifetime) {
+      return const SubscriptionSummary(
+        label: 'LIFETIME FREE',
+        subtitle: 'No expiry · Lifetime access',
+        headerText: 'Lifetime Free',
+        isLifetime: true,
+        isSuspended: false,
+        daysLeft: null,
+      );
+    }
+
+    if (status == 'suspended_unpaid') {
+      return const SubscriptionSummary(
+        label: 'SUSPENDED',
+        subtitle: 'Payment overdue — Renew to unlock',
+        headerText: 'Expired · Renew',
+        isLifetime: false,
+        isSuspended: true,
+        daysLeft: 0,
+      );
+    }
+
+    if (nextDt != null) {
+      final diffHours = nextDt.difference(DateTime.now()).inHours;
+      final daysLeft = diffHours <= 0 ? 0 : (diffHours / 24).ceil();
+      final dd = nextDt.day.toString().padLeft(2, '0');
+      final mm = nextDt.month.toString().padLeft(2, '0');
+      final yyyy = nextDt.year.toString();
+      final dateStr = '$dd/$mm/$yyyy';
+      final label = status == 'free' ? 'TIMED ACCESS' : 'ACTIVE';
+      return SubscriptionSummary(
+        label: label,
+        subtitle: 'Next payment: $dateStr (${daysLeft}d left)',
+        headerText: 'Next Pay: $dateStr (${daysLeft}d left)',
+        isLifetime: false,
+        isSuspended: false,
+        daysLeft: daysLeft,
+      );
+    }
+
+    return SubscriptionSummary(
+      label: status.toUpperCase(),
+      subtitle: 'Active',
+      headerText: 'Active',
+      isLifetime: false,
+      isSuspended: false,
+      daysLeft: null,
+    );
+  }
 }

@@ -138,6 +138,17 @@ class FileActionsHelper {
           ],
         ),
       ),
+      if (!isFolder)
+        const PopupMenuItem(
+          value: 'copy',
+          child: Row(
+            children: [
+              Icon(Icons.copy, size: 18, color: Color(0xFF22D3EE)),
+              SizedBox(width: 10),
+              Text('Copy to Folder'),
+            ],
+          ),
+        ),
       const PopupMenuItem(
         value: 'rename',
         child: Row(
@@ -174,12 +185,82 @@ class FileActionsHelper {
       await bulkDownloadMedia(context, api, [item]);
     } else if (action == 'share') {
       await shareFileLink(context, api, item);
+    } else if (action == 'copy') {
+      await copyItemDialog(context, api, item, onChanged);
     } else if (action == 'star') {
       await bulkStar(context, api, [id], item['is_starred'] != true, onChanged);
     } else if (action == 'rename') {
       await renameItem(context, api, item, onChanged);
     } else if (action == 'bin') {
       await bulkMoveToBin(context, api, [id], onChanged);
+    }
+  }
+
+  static Future<void> copyItemDialog(
+    BuildContext context,
+    ApiClient api,
+    Map<String, dynamic> item,
+    VoidCallback onChanged,
+  ) async {
+    final id = item['id'].toString();
+    final name = (item['name'] ?? 'file').toString();
+    List<dynamic> rootItems = [];
+    try {
+      rootItems = await api.listFiles();
+    } catch (_) {}
+    final folders = rootItems
+        .cast<Map<String, dynamic>>()
+        .where((f) => f['is_folder'] == true)
+        .toList();
+    if (!context.mounted) return;
+    final picked = await showDialog<String?>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF0F172A),
+        title: Text('Copy "$name" to...'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.home_outlined, color: Color(0xFF38BDF8)),
+                title: const Text('My Vault (Root)'),
+                onTap: () => Navigator.pop(ctx, ''),
+              ),
+              ...folders.map(
+                (f) => ListTile(
+                  leading: const Icon(Icons.folder, color: Color(0xFFFBBF24)),
+                  title: Text((f['name'] ?? 'Folder').toString()),
+                  onTap: () => Navigator.pop(ctx, f['id'].toString()),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+    if (picked == null) return;
+    try {
+      await api.copyFile(id, parentFolderId: picked.isEmpty ? null : picked);
+      onChanged();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Copied "$name"')),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Copy failed: $e')),
+        );
+      }
     }
   }
 

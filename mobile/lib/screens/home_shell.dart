@@ -27,7 +27,7 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
-  int _tab = 1; // Open Photos tab first like a mobile gallery app
+  int _tab = 0; // Photos is Home (index 0)
   final GlobalKey<AlbumsTabState> _albumsKey = GlobalKey<AlbumsTabState>();
 
   @override
@@ -74,21 +74,64 @@ class _HomeShellState extends State<HomeShell> {
     final email = (widget.user['email'] ?? '').toString();
     final isSuspended = widget.user['billing_status'] == 'suspended_unpaid' &&
         widget.user['role'] != 'admin';
+    final sub = SubscriptionSummary.fromUser(widget.user);
 
     final effectiveTab = isSuspended ? 3 : _tab;
 
     return Scaffold(
       appBar: AppBar(
         backgroundColor: const Color(0xFF0F172A),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Dshare Vault', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            Text(
-              '$email · ${formatBytes(used)} / ${formatBytes(quota)}',
-              style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
-            ),
-          ],
+        title: GestureDetector(
+          onTap: () {
+            if (!isSuspended) setState(() => _tab = 3);
+          },
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'Dshare Vault',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: sub.isSuspended
+                          ? const Color(0xFF4C0519)
+                          : sub.isLifetime
+                              ? const Color(0xFF0C4A6E)
+                              : (sub.daysLeft != null && sub.daysLeft! <= 7)
+                                  ? const Color(0xFF451A03)
+                                  : const Color(0xFF064E3B),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      sub.headerText,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: sub.isSuspended
+                            ? const Color(0xFFFDA4AF)
+                            : sub.isLifetime
+                                ? const Color(0xFF7DD3FC)
+                                : (sub.daysLeft != null && sub.daysLeft! <= 7)
+                                    ? const Color(0xFFFCD34D)
+                                    : const Color(0xFF6EE7B7),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Text(
+                '$email · ${formatBytes(used)} / ${formatBytes(quota)}',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+              ),
+            ],
+          ),
         ),
         actions: [
           IconButton(
@@ -115,8 +158,8 @@ class _HomeShellState extends State<HomeShell> {
           : IndexedStack(
               index: effectiveTab,
               children: [
-                VaultTab(api: widget.api, onProfileChanged: widget.onRefreshProfile),
                 PhotosTab(api: widget.api, onProfileChanged: widget.onRefreshProfile),
+                VaultTab(api: widget.api, onProfileChanged: widget.onRefreshProfile),
                 AlbumsTab(key: _albumsKey, api: widget.api),
                 WalletTab(
                   api: widget.api,
@@ -136,8 +179,8 @@ class _HomeShellState extends State<HomeShell> {
                 }
               },
               destinations: const [
-                NavigationDestination(icon: Icon(Icons.folder), label: 'Vault'),
                 NavigationDestination(icon: Icon(Icons.photo), label: 'Photos'),
+                NavigationDestination(icon: Icon(Icons.folder), label: 'Vault'),
                 NavigationDestination(icon: Icon(Icons.photo_album), label: 'Albums'),
                 NavigationDestination(icon: Icon(Icons.account_balance_wallet), label: 'Wallet'),
               ],
