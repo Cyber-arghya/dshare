@@ -267,9 +267,10 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
   }
 
   return (
-    <section className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900">
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
+    <section className="flex flex-1 flex-col overflow-visible rounded-2xl border border-slate-800 bg-slate-900">
+      {/* Sticky Toolbar & Bulk Action Bar (Mobile + PC) */}
+      <div className="sticky top-0 z-20 rounded-t-2xl bg-slate-950/95 backdrop-blur-md">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-3 py-2.5 sm:px-4 sm:py-3">
         <div className="flex items-center gap-2">
           <ImageIcon className="h-4 w-4 text-emerald-400" />
           <h2 className="text-sm font-semibold text-slate-100">Photos &amp; Videos</h2>
@@ -355,6 +356,7 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
           </div>
         </div>
       )}
+      </div>
 
       {error && (
         <p className="border-b border-slate-800 bg-rose-500/10 px-4 py-2 text-xs text-rose-300">

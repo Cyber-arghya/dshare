@@ -25,11 +25,14 @@ class PhotosTab extends StatefulWidget {
 
 class _PhotosTabState extends State<PhotosTab> {
   final _backupService = FolderBackupService();
+  BackupController? _backupCtrl;
   List<dynamic> _photos = [];
   List<String> _selectedFolders = [];
   bool _autoBackupEnabled = false;
   bool _loading = true;
   bool _backingUp = false;
+  bool _isPaused = false;
+  bool _waitingNet = false;
   bool _isErrorMsg = false;
   String? _statusMsg;
 
@@ -123,8 +126,12 @@ class _PhotosTabState extends State<PhotosTab> {
       return;
     }
     if (!await _ensureFolderPermission()) return;
+    final ctrl = BackupController();
+    _backupCtrl = ctrl;
     setState(() {
       _backingUp = true;
+      _isPaused = false;
+      _waitingNet = false;
       _isErrorMsg = false;
       _statusMsg = 'Scanning ${_selectedFolders.length} folder(s)...';
     });
@@ -132,13 +139,23 @@ class _PhotosTabState extends State<PhotosTab> {
     try {
       final res = await _backupService.syncSelectedFolders(
         widget.api,
+        controller: ctrl,
         onProgress: (p) {
-          if (mounted && p.currentFile.isNotEmpty) {
-            setState(() {
+          if (!mounted) return;
+          setState(() {
+            _isPaused = p.paused;
+            _waitingNet = p.waitingNetwork;
+            if (p.waitingNetwork) {
               _statusMsg =
-                  'Auto-backup: ${p.done + p.skipped}/${p.total} (${p.currentFile})';
-            });
-          }
+                  'Network lost — waiting to resume (${p.done + p.skipped}/${p.total})';
+            } else if (p.paused) {
+              _statusMsg =
+                  'Paused (${p.done + p.skipped}/${p.total} · ${p.done} new)';
+            } else if (p.currentFile.isNotEmpty) {
+              _statusMsg =
+                  'Auto-backup: ${p.done + p.skipped}/${p.total} (${p.done} new) · ${p.currentFile}';
+            }
+          });
         },
       );
       widget.onProfileChanged();
@@ -146,8 +163,14 @@ class _PhotosTabState extends State<PhotosTab> {
       if (mounted) {
         setState(() {
           _backingUp = false;
+          _isPaused = false;
+          _waitingNet = false;
+          _backupCtrl = null;
           _isErrorMsg = res.failed > 0 && res.done == 0;
-          if (res.done == 0 && res.failed == 0 && silentIfEmpty) {
+          if (res.cancelled) {
+            _statusMsg =
+                'Backup cancelled: ${res.done} uploaded, ${res.skipped} already backed up.';
+          } else if (res.done == 0 && res.failed == 0 && silentIfEmpty) {
             _statusMsg = null;
           } else {
             _statusMsg =
@@ -160,6 +183,9 @@ class _PhotosTabState extends State<PhotosTab> {
       if (mounted) {
         setState(() {
           _backingUp = false;
+          _isPaused = false;
+          _waitingNet = false;
+          _backupCtrl = null;
           _isErrorMsg = true;
           _statusMsg =
               'Folder sync failed: ${e.toString().replaceFirst('Exception: ', '')}';
@@ -298,60 +324,145 @@ class _PhotosTabState extends State<PhotosTab> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _backingUp ? null : _backupPhotosFromGallery,
-        icon: Icon(_backingUp ? Icons.sync : Icons.add_a_photo),
-        label: Text(_backingUp ? 'Backing up...' : 'Backup Photos'),
-      ),
-      body: Column(
-        children: [
-          Container(
-            color: const Color(0xFF0F172A),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(
-              children: [
-                const Icon(Icons.folder_copy_outlined, size: 16, color: Color(0xFF38BDF8)),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _selectedFolders.isEmpty
-                        ? 'Auto-backup: no folders selected'
-                        : 'Auto-backup: ${_selectedFolders.length} folder(s)',
-                    style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                Switch(
-                  value: _autoBackupEnabled,
-                  onChanged: (v) async {
-                    setState(() => _autoBackupEnabled = v);
-                    await _backupService.setAutoBackupEnabled(v);
-                    if (v && _selectedFolders.isNotEmpty) {
-                      _syncSelectedFolders();
-                    }
-                  },
-                ),
-                IconButton(
-                  tooltip: 'Manage Backup Folders',
-                  icon: const Icon(Icons.settings_outlined, size: 18),
-                  onPressed: _openFolderSettings,
-                ),
-                IconButton(
-                  tooltip: 'Sync Folders Now',
-                  icon: const Icon(Icons.sync, size: 18),
-                  onPressed: _backingUp ? null : () => _syncSelectedFolders(),
-                ),
-              ],
-            ),
+    final authHeaders = <String, String>{
+      if (widget.api.token != null && widget.api.token!.isNotEmpty)
+        'Authorization': 'Bearer ${widget.api.token}',
+    };
+    return PopScope(
+      canPop: !_backingUp,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop || !_backingUp) return;
+        final action = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            backgroundColor: const Color(0xFF0F172A),
+            title: const Text('Backup in progress'),
+            content: const Text('Pause, cancel, or keep backup running?'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'keep'),
+                child: const Text('Keep Running'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'pause'),
+                child: const Text('Pause'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, 'cancel'),
+                child: const Text('Cancel Backup'),
+              ),
+            ],
           ),
-          if (_statusMsg != null)
+        );
+        if (action == 'pause') {
+          _backupCtrl?.pause();
+          if (mounted) setState(() => _isPaused = true);
+        } else if (action == 'cancel') {
+          _backupCtrl?.cancel();
+        }
+      },
+      child: Scaffold(
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: _backingUp ? null : _backupPhotosFromGallery,
+          icon: Icon(_backingUp ? Icons.sync : Icons.add_a_photo),
+          label: Text(_backingUp ? 'Backing up...' : 'Backup Photos'),
+        ),
+        body: Column(
+          children: [
             Container(
-              width: double.infinity,
-              color: _isErrorMsg ? const Color(0xFF7F1D1D) : const Color(0xFF064E3B),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Text(_statusMsg!, style: const TextStyle(fontSize: 12, color: Colors.white)),
+              color: const Color(0xFF0F172A),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  const Icon(Icons.folder_copy_outlined, size: 16, color: Color(0xFF38BDF8)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _selectedFolders.isEmpty
+                              ? 'Auto-backup: no folders selected'
+                              : 'Auto-backup: ${_selectedFolders.length} folder(s)',
+                          style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          'Vault Photos: ${_photos.length}',
+                          style: const TextStyle(fontSize: 10, color: Color(0xFF94A3B8)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    value: _autoBackupEnabled,
+                    onChanged: (v) async {
+                      setState(() => _autoBackupEnabled = v);
+                      await _backupService.setAutoBackupEnabled(v);
+                      if (v && _selectedFolders.isNotEmpty) {
+                        _syncSelectedFolders();
+                      }
+                    },
+                  ),
+                  IconButton(
+                    tooltip: 'Manage Backup Folders',
+                    icon: const Icon(Icons.settings_outlined, size: 18),
+                    onPressed: _openFolderSettings,
+                  ),
+                  IconButton(
+                    tooltip: 'Sync Folders Now',
+                    icon: const Icon(Icons.sync, size: 18),
+                    onPressed: _backingUp ? null : () => _syncSelectedFolders(),
+                  ),
+                ],
+              ),
             ),
+            if (_statusMsg != null)
+              Container(
+                width: double.infinity,
+                color: _isErrorMsg
+                    ? const Color(0xFF7F1D1D)
+                    : _waitingNet || _isPaused
+                        ? const Color(0xFF78350F)
+                        : const Color(0xFF064E3B),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _statusMsg!,
+                        style: const TextStyle(fontSize: 12, color: Colors.white),
+                      ),
+                    ),
+                    if (_backingUp) ...[
+                      IconButton(
+                        tooltip: _isPaused ? 'Resume Backup' : 'Pause Backup',
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(
+                          _isPaused ? Icons.play_arrow : Icons.pause,
+                          size: 18,
+                          color: Colors.white,
+                        ),
+                        onPressed: () {
+                          if (_isPaused) {
+                            _backupCtrl?.resume();
+                            setState(() => _isPaused = false);
+                          } else {
+                            _backupCtrl?.pause();
+                            setState(() => _isPaused = true);
+                          }
+                        },
+                      ),
+                      IconButton(
+                        tooltip: 'Cancel Backup',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.close, size: 18, color: Colors.white),
+                        onPressed: () => _backupCtrl?.cancel(),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
@@ -380,6 +491,7 @@ class _PhotosTabState extends State<PhotosTab> {
                                     children: [
                                       Image.network(
                                         widget.api.streamUrl(id),
+                                        headers: authHeaders,
                                         fit: BoxFit.contain,
                                         errorBuilder: (_, __, ___) => const Padding(
                                           padding: EdgeInsets.all(32),
@@ -415,10 +527,18 @@ class _PhotosTabState extends State<PhotosTab> {
                               ),
                               child: Image.network(
                                 widget.api.thumbUrl(id),
+                                headers: authHeaders,
+                                cacheWidth: 360,
                                 fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => Container(
-                                  color: const Color(0xFF0F172A),
-                                  child: const Icon(Icons.image, color: Color(0xFF475569)),
+                                errorBuilder: (_, __, ___) => Image.network(
+                                  widget.api.streamUrl(id),
+                                  headers: authHeaders,
+                                  cacheWidth: 360,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => Container(
+                                    color: const Color(0xFF0F172A),
+                                    child: const Icon(Icons.image, color: Color(0xFF475569)),
+                                  ),
                                 ),
                               ),
                             );
@@ -428,6 +548,7 @@ class _PhotosTabState extends State<PhotosTab> {
           ),
         ],
       ),
+    ),
     );
   }
 }

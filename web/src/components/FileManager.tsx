@@ -399,14 +399,15 @@ export function FileManager({
         }
       }}
       onDrop={(e) => void handleDropOnTarget(e, currentFolder.id, currentFolder.name)}
-      className={`flex flex-1 flex-col overflow-hidden rounded-2xl border bg-slate-900/95 shadow-2xl transition-colors ${
+      className={`flex flex-1 flex-col overflow-visible rounded-2xl border bg-slate-900/95 shadow-2xl transition-colors ${
         dropTargetId === "canvas"
           ? "border-sky-400 ring-2 ring-sky-500/30"
           : "border-slate-800"
       }`}
     >
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800 bg-slate-950/70 px-3 py-2.5 sm:px-4 sm:py-3">
+      {/* Sticky Toolbar & Bulk Action Bar (Mobile + PC) */}
+      <div className="sticky top-0 z-20 rounded-t-2xl bg-slate-950/95 backdrop-blur-md">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800 px-3 py-2.5 sm:px-4 sm:py-3">
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
@@ -588,6 +589,7 @@ export function FileManager({
           </div>
         </div>
       )}
+      </div>
 
       {/* Inline New Folder Bar */}
       {showNewFolder && (
