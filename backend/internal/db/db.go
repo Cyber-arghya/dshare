@@ -177,6 +177,35 @@ type SystemStats struct {
 	GmailPoolCap       int   `json:"gmail_pool_cap"`
 	GmailPoolAllocated int   `json:"gmail_pool_allocated"`
 	GmailPoolUsed      int   `json:"gmail_pool_used"`
+	GmailPoolRemaining int   `json:"gmail_pool_remaining"`
+}
+
+// OAuthAppRecord represents a Google Cloud OAuth project for 100-user cap rotation.
+type OAuthAppRecord struct {
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	ClientID        string    `json:"client_id"`
+	ClientSecret    string    `json:"-"`
+	CapLimit        int       `json:"cap_limit"`
+	PriorUsedOffset int       `json:"prior_used_offset"`
+	TrackedUsed     int       `json:"tracked_used"`
+	TotalUsed       int       `json:"total_used"`
+	IsActive        bool      `json:"is_active"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+// DataExportRequestRecord tracks a user's "Request My Data" full vault export request.
+type DataExportRequestRecord struct {
+	ID           string    `json:"id"`
+	UserID       string    `json:"user_id"`
+	UserEmail    string    `json:"user_email,omitempty"`
+	UserUID      string    `json:"user_uid,omitempty"`
+	FolderID     string    `json:"folder_id,omitempty"`
+	Status       string    `json:"status"`
+	DriveURL     *string   `json:"drive_url,omitempty"`
+	PermissionID *string   `json:"permission_id,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // FileRecord represents a file or folder owned by a user.
@@ -284,6 +313,7 @@ type LinkedGmail struct {
 	UserID       string    `json:"-"`
 	Email        string    `json:"email"`
 	RefreshToken string    `json:"-"`
+	OAuthAppID   *string   `json:"oauth_app_id,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
@@ -315,6 +345,7 @@ type Store interface {
 	ProcessBillingGraceAndSuspensions(ctx context.Context) error
 	GetTotalCommittedModRemaining(ctx context.Context) (int64, error)
 	NotifyAdmins(ctx context.Context, typ, title, message, actionType, actionRefID string) error
+	NotifyUser(ctx context.Context, userID, typ, title, message, actionType, actionRefID string) error
 	ListNotifications(ctx context.Context, userID string) ([]NotificationRecord, error)
 	MarkNotificationRead(ctx context.Context, id, userID string) error
 	MarkAllNotificationsRead(ctx context.Context, userID string) error
@@ -372,9 +403,22 @@ type Store interface {
 	FinishMigrationJob(ctx context.Context, jobID, status string, lastCursor, errMsg *string) error
 	DeleteMigrationJob(ctx context.Context, jobID, userID string) error
 	SaveLinkedGmail(ctx context.Context, userID, email, refreshToken string) (*LinkedGmail, error)
+	SaveLinkedGmailWithApp(ctx context.Context, userID, email, refreshToken string, oauthAppID *string) (*LinkedGmail, error)
 	ListLinkedGmails(ctx context.Context, userID string) ([]LinkedGmail, error)
 	GetLinkedGmail(ctx context.Context, id, userID string) (*LinkedGmail, error)
 	DeleteLinkedGmail(ctx context.Context, id, userID string) error
+	ListOAuthApps(ctx context.Context) ([]OAuthAppRecord, error)
+	GetActiveOAuthApp(ctx context.Context) (*OAuthAppRecord, error)
+	GetOAuthAppByID(ctx context.Context, id string) (*OAuthAppRecord, error)
+	CreateOAuthApp(ctx context.Context, name, clientID, clientSecret string, capLimit, priorOffset int, activate bool) (*OAuthAppRecord, error)
+	ActivateOAuthApp(ctx context.Context, id string) error
+	UpdateOAuthApp(ctx context.Context, id string, capLimit, priorOffset int) error
+	RecordOAuthConsentedEmail(ctx context.Context, appID, email string) error
+	CreateDataExportRequest(ctx context.Context, userID string) (*DataExportRequestRecord, error)
+	ListDataExportRequests(ctx context.Context) ([]DataExportRequestRecord, error)
+	GetUserLatestDataExportRequest(ctx context.Context, userID string) (*DataExportRequestRecord, error)
+	FulfillDataExportRequest(ctx context.Context, id, driveURL, permissionID string) (*DataExportRequestRecord, error)
+	RevokeDataExportRequest(ctx context.Context, id string) (*DataExportRequestRecord, error)
 }
 
 // PgStore implements Store backed by PostgreSQL (Supabase).
@@ -875,6 +919,15 @@ func (s *PgStore) NotifyAdmins(ctx context.Context, typ, title, message, actionT
 	return err
 }
 
+func (s *PgStore) NotifyUser(ctx context.Context, userID, typ, title, message, actionType, actionRefID string) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO notifications (user_id, type, title, message, action_type, action_ref_id)
+		 VALUES ($1, $2, $3, $4, NULLIF($5, ''), NULLIF($6, ''))`,
+		userID, typ, title, message, actionType, actionRefID,
+	)
+	return err
+}
+
 func (s *PgStore) ListNotifications(ctx context.Context, userID string) ([]NotificationRecord, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, user_id, type, title, message, action_type, action_ref_id, is_read, created_at
@@ -915,6 +968,7 @@ func (s *PgStore) MarkAllNotificationsRead(ctx context.Context, userID string) e
 
 func (s *PgStore) GetSystemStats(ctx context.Context) (*SystemStats, error) {
 	stats := SystemStats{GmailPoolCap: 100}
+	var unlinkedNonAdmin int
 	err := s.pool.QueryRow(ctx,
 		`SELECT
 			(SELECT COUNT(*) FROM users),
@@ -923,15 +977,26 @@ func (s *PgStore) GetSystemStats(ctx context.Context) (*SystemStats, error) {
 			COALESCE((SELECT SUM(storage_used_bytes) FROM users), 0),
 			COALESCE((SELECT SUM(storage_quota_bytes) FROM users), 0),
 			(SELECT COUNT(*) FROM shared_links WHERE expires_at IS NULL OR expires_at > TIMEZONE('utc', NOW())),
-			COALESCE((SELECT SUM(CASE WHEN can_oauth_migrate THEN GREATEST(max_linked_gmails, 1) ELSE 0 END) FROM users), 0),
-			(SELECT COUNT(*) FROM linked_gmails)`,
+			COALESCE((SELECT SUM(GREATEST(max_linked_gmails, 1)) FROM users WHERE role <> 'admin' AND can_oauth_migrate = TRUE), 0),
+			COALESCE((SELECT SUM(GREATEST(0, GREATEST(u.max_linked_gmails, 1) - (SELECT COUNT(*) FROM linked_gmails lg WHERE lg.user_id = u.id))) FROM users u WHERE u.role <> 'admin' AND u.can_oauth_migrate = TRUE), 0)`,
 	).Scan(
 		&stats.TotalUsers, &stats.ActiveUsers, &stats.TotalFiles,
 		&stats.TotalUsedBytes, &stats.TotalQuotaBytes, &stats.ActiveShareLinks,
-		&stats.GmailPoolAllocated, &stats.GmailPoolUsed,
+		&stats.GmailPoolAllocated, &unlinkedNonAdmin,
 	)
 	if err != nil {
 		return nil, err
+	}
+
+	if app, appErr := s.GetActiveOAuthApp(ctx); appErr == nil && app != nil {
+		stats.GmailPoolCap = app.CapLimit
+		stats.GmailPoolUsed = app.TotalUsed
+	} else {
+		_ = s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM linked_gmails`).Scan(&stats.GmailPoolUsed)
+	}
+	stats.GmailPoolRemaining = stats.GmailPoolCap - stats.GmailPoolUsed - unlinkedNonAdmin
+	if stats.GmailPoolRemaining < 0 {
+		stats.GmailPoolRemaining = 0
 	}
 	return &stats, nil
 }
@@ -1583,14 +1648,18 @@ func (s *PgStore) DeleteMigrationJob(ctx context.Context, jobID, userID string) 
 }
 
 func (s *PgStore) SaveLinkedGmail(ctx context.Context, userID, email, refreshToken string) (*LinkedGmail, error) {
+	return s.SaveLinkedGmailWithApp(ctx, userID, email, refreshToken, nil)
+}
+
+func (s *PgStore) SaveLinkedGmailWithApp(ctx context.Context, userID, email, refreshToken string, oauthAppID *string) (*LinkedGmail, error) {
 	var g LinkedGmail
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO linked_gmails (user_id, email, refresh_token)
-		 VALUES ($1, $2, $3)
-		 ON CONFLICT (user_id, email) DO UPDATE SET refresh_token = EXCLUDED.refresh_token
-		 RETURNING id, user_id, email, refresh_token, created_at`,
-		userID, email, refreshToken,
-	).Scan(&g.ID, &g.UserID, &g.Email, &g.RefreshToken, &g.CreatedAt)
+		`INSERT INTO linked_gmails (user_id, email, refresh_token, oauth_app_id)
+		 VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (user_id, email) DO UPDATE SET refresh_token = EXCLUDED.refresh_token, oauth_app_id = COALESCE(EXCLUDED.oauth_app_id, linked_gmails.oauth_app_id)
+		 RETURNING id, user_id, email, refresh_token, oauth_app_id, created_at`,
+		userID, email, refreshToken, oauthAppID,
+	).Scan(&g.ID, &g.UserID, &g.Email, &g.RefreshToken, &g.OAuthAppID, &g.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1599,7 +1668,7 @@ func (s *PgStore) SaveLinkedGmail(ctx context.Context, userID, email, refreshTok
 
 func (s *PgStore) ListLinkedGmails(ctx context.Context, userID string) ([]LinkedGmail, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, user_id, email, refresh_token, created_at
+		`SELECT id, user_id, email, refresh_token, oauth_app_id, created_at
 		 FROM linked_gmails WHERE user_id = $1 ORDER BY created_at DESC`,
 		userID,
 	)
@@ -1611,7 +1680,7 @@ func (s *PgStore) ListLinkedGmails(ctx context.Context, userID string) ([]Linked
 	var out []LinkedGmail
 	for rows.Next() {
 		var g LinkedGmail
-		if err := rows.Scan(&g.ID, &g.UserID, &g.Email, &g.RefreshToken, &g.CreatedAt); err != nil {
+		if err := rows.Scan(&g.ID, &g.UserID, &g.Email, &g.RefreshToken, &g.OAuthAppID, &g.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
@@ -1622,10 +1691,10 @@ func (s *PgStore) ListLinkedGmails(ctx context.Context, userID string) ([]Linked
 func (s *PgStore) GetLinkedGmail(ctx context.Context, id, userID string) (*LinkedGmail, error) {
 	var g LinkedGmail
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, user_id, email, refresh_token, created_at
+		`SELECT id, user_id, email, refresh_token, oauth_app_id, created_at
 		 FROM linked_gmails WHERE id = $1 AND user_id = $2`,
 		id, userID,
-	).Scan(&g.ID, &g.UserID, &g.Email, &g.RefreshToken, &g.CreatedAt)
+	).Scan(&g.ID, &g.UserID, &g.Email, &g.RefreshToken, &g.OAuthAppID, &g.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -2349,4 +2418,231 @@ func (s *PgStore) ListUserTransfers(ctx context.Context, userID string) ([]Walle
 		list = append(list, tr)
 	}
 	return list, rows.Err()
+}
+
+
+func (s *PgStore) ListOAuthApps(ctx context.Context) ([]OAuthAppRecord, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT oa.id, oa.name, oa.client_id, oa.client_secret, oa.cap_limit, oa.prior_used_offset,
+		        (SELECT COUNT(*) FROM oauth_consented_emails oce WHERE oce.oauth_app_id = oa.id) AS tracked,
+		        oa.is_active, oa.created_at
+		 FROM oauth_apps oa
+		 ORDER BY oa.is_active DESC, oa.created_at DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []OAuthAppRecord
+	for rows.Next() {
+		var a OAuthAppRecord
+		if err := rows.Scan(&a.ID, &a.Name, &a.ClientID, &a.ClientSecret, &a.CapLimit, &a.PriorUsedOffset, &a.TrackedUsed, &a.IsActive, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		a.TotalUsed = a.PriorUsedOffset + a.TrackedUsed
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *PgStore) GetActiveOAuthApp(ctx context.Context) (*OAuthAppRecord, error) {
+	var a OAuthAppRecord
+	err := s.pool.QueryRow(ctx,
+		`SELECT oa.id, oa.name, oa.client_id, oa.client_secret, oa.cap_limit, oa.prior_used_offset,
+		        (SELECT COUNT(*) FROM oauth_consented_emails oce WHERE oce.oauth_app_id = oa.id) AS tracked,
+		        oa.is_active, oa.created_at
+		 FROM oauth_apps oa
+		 WHERE oa.is_active = TRUE
+		 ORDER BY oa.created_at DESC LIMIT 1`,
+	).Scan(&a.ID, &a.Name, &a.ClientID, &a.ClientSecret, &a.CapLimit, &a.PriorUsedOffset, &a.TrackedUsed, &a.IsActive, &a.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	a.TotalUsed = a.PriorUsedOffset + a.TrackedUsed
+	return &a, nil
+}
+
+func (s *PgStore) GetOAuthAppByID(ctx context.Context, id string) (*OAuthAppRecord, error) {
+	var a OAuthAppRecord
+	err := s.pool.QueryRow(ctx,
+		`SELECT oa.id, oa.name, oa.client_id, oa.client_secret, oa.cap_limit, oa.prior_used_offset,
+		        (SELECT COUNT(*) FROM oauth_consented_emails oce WHERE oce.oauth_app_id = oa.id) AS tracked,
+		        oa.is_active, oa.created_at
+		 FROM oauth_apps oa WHERE oa.id = $1`,
+		id,
+	).Scan(&a.ID, &a.Name, &a.ClientID, &a.ClientSecret, &a.CapLimit, &a.PriorUsedOffset, &a.TrackedUsed, &a.IsActive, &a.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	a.TotalUsed = a.PriorUsedOffset + a.TrackedUsed
+	return &a, nil
+}
+
+func (s *PgStore) CreateOAuthApp(ctx context.Context, name, clientID, clientSecret string, capLimit, priorOffset int, activate bool) (*OAuthAppRecord, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	if activate {
+		if _, err := tx.Exec(ctx, `UPDATE oauth_apps SET is_active = FALSE WHERE is_active = TRUE`); err != nil {
+			return nil, err
+		}
+	}
+	var a OAuthAppRecord
+	err = tx.QueryRow(ctx,
+		`INSERT INTO oauth_apps (name, client_id, client_secret, cap_limit, prior_used_offset, is_active)
+		 VALUES ($1, $2, $3, $4, $5, $6)
+		 RETURNING id, name, client_id, client_secret, cap_limit, prior_used_offset, is_active, created_at`,
+		name, clientID, clientSecret, capLimit, priorOffset, activate,
+	).Scan(&a.ID, &a.Name, &a.ClientID, &a.ClientSecret, &a.CapLimit, &a.PriorUsedOffset, &a.IsActive, &a.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	a.TotalUsed = a.PriorUsedOffset
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+func (s *PgStore) ActivateOAuthApp(ctx context.Context, id string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `UPDATE oauth_apps SET is_active = FALSE WHERE is_active = TRUE`); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE oauth_apps SET is_active = TRUE WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *PgStore) UpdateOAuthApp(ctx context.Context, id string, capLimit, priorOffset int) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE oauth_apps SET cap_limit = $1, prior_used_offset = $2 WHERE id = $3`,
+		capLimit, priorOffset, id,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) RecordOAuthConsentedEmail(ctx context.Context, appID, email string) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO oauth_consented_emails (oauth_app_id, email)
+		 VALUES ($1, LOWER($2)) ON CONFLICT DO NOTHING`,
+		appID, strings.TrimSpace(email),
+	)
+	return err
+}
+
+func (s *PgStore) CreateDataExportRequest(ctx context.Context, userID string) (*DataExportRequestRecord, error) {
+	var r DataExportRequestRecord
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO data_export_requests (user_id, status)
+		 VALUES ($1, 'pending')
+		 RETURNING id, user_id, status, drive_url, permission_id, created_at, updated_at`,
+		userID,
+	).Scan(&r.ID, &r.UserID, &r.Status, &r.DriveURL, &r.PermissionID, &r.CreatedAt, &r.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (s *PgStore) ListDataExportRequests(ctx context.Context) ([]DataExportRequestRecord, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT der.id, der.user_id, u.email, u.uid_code, u.drive_root_folder_id, der.status, der.drive_url, der.permission_id, der.created_at, der.updated_at
+		 FROM data_export_requests der
+		 JOIN users u ON u.id = der.user_id
+		 ORDER BY CASE WHEN der.status = 'pending' THEN 0 ELSE 1 END, der.created_at DESC
+		 LIMIT 100`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []DataExportRequestRecord
+	for rows.Next() {
+		var r DataExportRequestRecord
+		if err := rows.Scan(&r.ID, &r.UserID, &r.UserEmail, &r.UserUID, &r.FolderID, &r.Status, &r.DriveURL, &r.PermissionID, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *PgStore) GetUserLatestDataExportRequest(ctx context.Context, userID string) (*DataExportRequestRecord, error) {
+	var r DataExportRequestRecord
+	err := s.pool.QueryRow(ctx,
+		`SELECT id, user_id, status, drive_url, permission_id, created_at, updated_at
+		 FROM data_export_requests WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1`,
+		userID,
+	).Scan(&r.ID, &r.UserID, &r.Status, &r.DriveURL, &r.PermissionID, &r.CreatedAt, &r.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (s *PgStore) FulfillDataExportRequest(ctx context.Context, id, driveURL, permissionID string) (*DataExportRequestRecord, error) {
+	var r DataExportRequestRecord
+	err := s.pool.QueryRow(ctx,
+		`UPDATE data_export_requests
+		 SET status = 'ready', drive_url = $1, permission_id = NULLIF($2, ''), updated_at = TIMEZONE('utc', NOW())
+		 WHERE id = $3
+		 RETURNING id, user_id, status, drive_url, permission_id, created_at, updated_at`,
+		driveURL, permissionID, id,
+	).Scan(&r.ID, &r.UserID, &r.Status, &r.DriveURL, &r.PermissionID, &r.CreatedAt, &r.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (s *PgStore) RevokeDataExportRequest(ctx context.Context, id string) (*DataExportRequestRecord, error) {
+	var r DataExportRequestRecord
+	err := s.pool.QueryRow(ctx,
+		`UPDATE data_export_requests
+		 SET status = 'revoked', drive_url = NULL, updated_at = TIMEZONE('utc', NOW())
+		 WHERE id = $1
+		 RETURNING id, user_id, status, drive_url, permission_id, created_at, updated_at`,
+		id,
+	).Scan(&r.ID, &r.UserID, &r.Status, &r.DriveURL, &r.PermissionID, &r.CreatedAt, &r.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
 }

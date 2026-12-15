@@ -83,6 +83,40 @@ export function MigrationPanel({
   const [mediaOnly, setMediaOnly] = useState(false);
   const [importingLink, setImportingLink] = useState(false);
   const [loadingTree, setLoadingTree] = useState(false);
+  const [exportTargetId, setExportTargetId] = useState("");
+  const [exportGmailQuota, setExportGmailQuota] = useState<{ free_bytes: number; limit_bytes: number } | null>(null);
+  const [exportingToGmail, setExportingToGmail] = useState(false);
+  const [dataRequest, setDataRequest] = useState<{
+    id: string;
+    status: "pending" | "ready" | "revoked";
+    drive_url?: string | null;
+    created_at: string;
+  } | null>(null);
+  const [requestingData, setRequestingData] = useState(false);
+
+  const loadDataExportStatus = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ request: typeof dataRequest }>("/account/export-request");
+      setDataRequest(res.request);
+    } catch {
+      setDataRequest(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDataExportStatus();
+  }, [loadDataExportStatus]);
+
+  useEffect(() => {
+    if (!exportTargetId) {
+      setExportGmailQuota(null);
+      return;
+    }
+    apiFetch<{ free_bytes: number; limit_bytes: number }>(`/migrate/google/quota/${exportTargetId}`)
+      .then((q) => setExportGmailQuota(q))
+      .catch(() => setExportGmailQuota(null));
+  }, [exportTargetId]);
+
   const [error, setError] = useState<string | null>(null);
 
   const zipInputRef = useRef<HTMLInputElement>(null);
@@ -854,6 +888,110 @@ export function MigrationPanel({
           )}
         </section>
       )}
+
+      {/* Export Vault & Request My Data */}
+      <section className="grid gap-4 rounded-2xl border border-slate-800 bg-slate-900 p-4 md:grid-cols-2">
+        <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+          <div className="flex items-center gap-2">
+            <UploadCloud className="h-4 w-4 text-emerald-400" />
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-200">
+              Export My Vault to Gmail
+            </h3>
+          </div>
+          <p className="text-xs text-slate-400">
+            Transfer your Dshare Vault files directly into a connected Gmail Drive (up to your Gmail&apos;s free space).
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={exportTargetId}
+              onChange={(e) => setExportTargetId(e.target.value)}
+              className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
+            >
+              <option value="">Select target Gmail...</option>
+              {accounts.map((a) => (
+                <option key={a.session_id} value={a.session_id}>
+                  {a.email}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!exportTargetId || exportingToGmail}
+              onClick={async () => {
+                setExportingToGmail(true);
+                setError(null);
+                try {
+                  const res = await apiFetch<{ job: MigrationJob }>("/migrate/export-to-gmail", {
+                    method: "POST",
+                    body: JSON.stringify({ target_session_id: exportTargetId }),
+                  });
+                  trackMigrationJob(res.job);
+                  void loadJobs();
+                } catch (err) {
+                  setError((err as Error).message);
+                } finally {
+                  setExportingToGmail(false);
+                }
+              }}
+              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {exportingToGmail ? "Starting..." : "Export to Gmail"}
+            </button>
+          </div>
+          {exportGmailQuota && (
+            <p className="text-[11px] text-emerald-300">
+              Target Gmail Free Space: {formatBytes(exportGmailQuota.free_bytes)} / {formatBytes(exportGmailQuota.limit_bytes)}
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+          <div className="flex items-center gap-2">
+            <CloudDownload className="h-4 w-4 text-amber-400" />
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-200">
+              Request My Data (Full Vault Download)
+            </h3>
+          </div>
+          <p className="text-xs text-slate-400">
+            Need all your data at once? Send an urgent request to the 5TB Vault Owner to receive a direct Google Drive download link.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={requestingData || dataRequest?.status === "pending"}
+              onClick={async () => {
+                setRequestingData(true);
+                setError(null);
+                try {
+                  await apiFetch("/account/export-request", { method: "POST" });
+                  await loadDataExportStatus();
+                } catch (err) {
+                  setError((err as Error).message);
+                } finally {
+                  setRequestingData(false);
+                }
+              }}
+              className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+            >
+              {dataRequest?.status === "pending"
+                ? "Request Pending Admin..."
+                : requestingData
+                  ? "Sending..."
+                  : "Request My Data"}
+            </button>
+            {dataRequest?.status === "ready" && dataRequest.drive_url && (
+              <a
+                href={dataRequest.drive_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25"
+              >
+                <ExternalLink className="h-3.5 w-3.5" /> Download My Data (Drive)
+              </a>
+            )}
+          </div>
+        </div>
+      </section>
 
       {/* Migration History */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900">

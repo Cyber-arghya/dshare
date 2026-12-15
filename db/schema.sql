@@ -197,6 +197,39 @@ CREATE TABLE IF NOT EXISTS coupons (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
+-- 11. OAUTH APPS (100-User Cap Rotation for Gmail Migration)
+CREATE TABLE IF NOT EXISTS oauth_apps (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(128) NOT NULL,
+    client_id TEXT NOT NULL,
+    client_secret TEXT NOT NULL,
+    cap_limit INT NOT NULL DEFAULT 100 CHECK (cap_limit > 0),
+    prior_used_offset INT NOT NULL DEFAULT 0 CHECK (prior_used_offset >= 0),
+    is_active BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_consented_emails (
+    oauth_app_id UUID NOT NULL REFERENCES oauth_apps(id) ON DELETE CASCADE,
+    email VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL,
+    PRIMARY KEY (oauth_app_id, email)
+);
+
+ALTER TABLE linked_gmails ADD COLUMN IF NOT EXISTS oauth_app_id UUID REFERENCES oauth_apps(id) ON DELETE SET NULL;
+
+-- 12. DATA EXPORT REQUESTS ("Request My Data" from 5TB Vault Owner)
+CREATE TABLE IF NOT EXISTS data_export_requests (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status VARCHAR(32) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'ready', 'revoked')),
+    drive_url TEXT,
+    permission_id TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_data_export_requests_user ON data_export_requests(user_id, created_at DESC);
+
 -- PERFORMANCE INDEXES
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_files_user_id ON files(user_id);

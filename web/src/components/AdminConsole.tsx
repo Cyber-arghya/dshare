@@ -20,6 +20,8 @@ import {
 } from "lucide-react";
 import { API_BASE, apiFetch, ensureApiBase, formatBytes, getToken, User } from "@/lib/api";
 import { AdminCouponsPanel } from "@/components/AdminCouponsPanel";
+import { AdminOAuthAppsPanel } from "@/components/AdminOAuthAppsPanel";
+import { AdminExportRequestsPanel } from "@/components/AdminExportRequestsPanel";
 import { AdminFinancePanel } from "@/components/AdminFinancePanel";
 
 interface BillingPlan {
@@ -84,6 +86,7 @@ interface SystemStats {
   gmail_pool_cap?: number;
   gmail_pool_allocated?: number;
   gmail_pool_used?: number;
+  gmail_pool_remaining?: number;
 }
 
 function daysSince(iso: string): number {
@@ -613,8 +616,7 @@ export function AdminConsole({
               {stats.gmail_pool_used ?? 0} / {stats.gmail_pool_cap ?? 100}
             </p>
             <p className="text-xs text-slate-500">
-              {stats.gmail_pool_allocated ?? 0} allocated ·{" "}
-              {Math.max(0, (stats.gmail_pool_cap ?? 100) - (stats.gmail_pool_allocated ?? 0))} free
+              {stats.gmail_pool_allocated ?? 0} allocated · {stats.gmail_pool_remaining ?? 0} free
             </p>
           </div>
         </div>
@@ -697,9 +699,9 @@ export function AdminConsole({
                     >
                       {u.is_active ? "Active" : "Suspended"}
                     </span>
-                    {u.can_oauth_migrate && (
+                    {(u.can_oauth_migrate || u.role === "admin") && (
                       <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
-                        Gmail: {u.linked_gmails_count ?? 0}/{u.max_linked_gmails ?? 1}
+                        Gmail: {u.linked_gmails_count ?? 0}/{u.role === "admin" ? "∞" : (u.max_linked_gmails ?? 1)}
                       </span>
                     )}
                     {u.billing_status && u.billing_status !== "free" && (
@@ -1015,12 +1017,14 @@ export function AdminConsole({
       )}
 
       {/* Close Users & Invites branch */}
+      {isAdmin && <AdminExportRequestsPanel />}
       </>
       ) : null}
 
       {/* Coupons & bKash Personal & Termux SMS Auto-Verifier Settings */}
       {isAdmin && adminSubTab === "settings" && (
         <div className="space-y-5">
+          <AdminOAuthAppsPanel onChanged={() => void loadAll()} />
           <AdminCouponsPanel />
         <section className="rounded-xl border border-slate-800 bg-slate-900">
           <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
@@ -1335,6 +1339,11 @@ export function AdminConsole({
               </div>
             ) : (
             <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+              {error && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-300">
+                  {error}
+                </div>
+              )}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <div className="flex items-center justify-between">
@@ -1481,44 +1490,52 @@ export function AdminConsole({
                     <option value="admin">Role: Admin</option>
                   </select>
 
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleOAuthMigrate(managedUser)}
-                    className={`rounded-lg border px-2.5 py-1.5 font-medium ${
-                      managedUser.can_oauth_migrate
-                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                        : "border-slate-700 text-slate-400 hover:bg-slate-800"
-                    }`}
-                  >
-                    Gmail OAuth: {managedUser.can_oauth_migrate ? "ON" : "OFF"}
-                  </button>
+                  {managedUser.role === "admin" ? (
+                    <span className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 font-medium text-cyan-300">
+                      Gmail OAuth: Unlimited (∞)
+                    </span>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleOAuthMigrate(managedUser)}
+                        className={`rounded-lg border px-2.5 py-1.5 font-medium ${
+                          managedUser.can_oauth_migrate
+                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                            : "border-slate-700 text-slate-400 hover:bg-slate-800"
+                        }`}
+                      >
+                        Gmail OAuth: {managedUser.can_oauth_migrate ? "ON" : "OFF"}
+                      </button>
 
-                  {(() => {
-                    const gmailCap = stats?.gmail_pool_cap ?? 100;
-                    const otherAlloc = Math.max(
-                      0,
-                      (stats?.gmail_pool_allocated ?? 0) - (managedUser.max_linked_gmails ?? 0)
-                    );
-                    const maxGmailForUser = Math.max(0, gmailCap - otherAlloc);
-                    const overGmail = (Number.parseInt(modalMaxGmails, 10) || 0) > maxGmailForUser;
-                    return (
-                      <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1">
-                        <span className="text-[11px] text-slate-400">
-                          Max Gmails ({managedUser.linked_gmails_count ?? 0} used / {maxGmailForUser} avail):
-                        </span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={maxGmailForUser}
-                          value={modalMaxGmails}
-                          onChange={(e) => setModalMaxGmails(e.target.value)}
-                          className={`w-14 rounded border bg-slate-900 px-1.5 py-0.5 text-center text-xs outline-none ${
-                            overGmail ? "border-rose-500 text-rose-300" : "border-slate-700 text-slate-100"
-                          }`}
-                        />
-                      </div>
-                    );
-                  })()}
+                      {managedUser.can_oauth_migrate && (() => {
+                        const rem = stats?.gmail_pool_remaining ?? 0;
+                        const curUnlinked = Math.max(
+                          0,
+                          (managedUser.max_linked_gmails ?? 1) - (managedUser.linked_gmails_count ?? 0)
+                        );
+                        const maxGmailForUser = (managedUser.linked_gmails_count ?? 0) + curUnlinked + rem;
+                        const overGmail = (Number.parseInt(modalMaxGmails, 10) || 0) > maxGmailForUser;
+                        return (
+                          <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1">
+                            <span className="text-[11px] text-slate-400">
+                              Max Gmails ({managedUser.linked_gmails_count ?? 0} used · {rem} free in pool):
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={maxGmailForUser}
+                              value={modalMaxGmails}
+                              onChange={(e) => setModalMaxGmails(e.target.value)}
+                              className={`w-14 rounded border bg-slate-900 px-1.5 py-0.5 text-center text-xs outline-none ${
+                                overGmail ? "border-rose-500 text-rose-300" : "border-slate-700 text-slate-100"
+                              }`}
+                            />
+                          </div>
+                        );
+                      })()}
+                    </>
+                  )}
 
                   <button
                     type="button"

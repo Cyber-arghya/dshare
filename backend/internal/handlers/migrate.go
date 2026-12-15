@@ -25,6 +25,7 @@ import (
 type migrateAuthState struct {
 	UserID      string
 	RedirectURI string
+	OAuthAppID  string
 	ExpiresAt   time.Time
 }
 
@@ -33,6 +34,7 @@ type sourceDriveSession struct {
 	Email        string
 	AccessToken  string
 	RefreshToken string
+	OAuthAppID   string
 	ExpiresAt    time.Time
 }
 
@@ -84,7 +86,15 @@ func NewMigrateHandler(store db.Store, drive gdrive.DriveClient, clientID, clien
 	}
 }
 
-func (h *MigrateHandler) resolveOAuthCreds(ctx context.Context) (string, string, error) {
+func (h *MigrateHandler) resolveOAuthCredsForApp(ctx context.Context, appID string) (string, string, string, error) {
+	if appID != "" {
+		if app, err := h.Store.GetOAuthAppByID(ctx, appID); err == nil && app != nil {
+			return app.ClientID, app.ClientSecret, app.ID, nil
+		}
+	}
+	if app, err := h.Store.GetActiveOAuthApp(ctx); err == nil && app != nil {
+		return app.ClientID, app.ClientSecret, app.ID, nil
+	}
 	cid := h.ClientID
 	csec := h.ClientSecret
 	if cid == "" {
@@ -94,9 +104,14 @@ func (h *MigrateHandler) resolveOAuthCreds(ctx context.Context) (string, string,
 		csec, _ = h.Store.GetSetting(ctx, "google_client_secret")
 	}
 	if cid == "" || csec == "" {
-		return "", "", fmt.Errorf("google oauth client credentials are not configured")
+		return "", "", "", fmt.Errorf("google oauth client credentials are not configured")
 	}
-	return cid, csec, nil
+	return cid, csec, "", nil
+}
+
+func (h *MigrateHandler) resolveOAuthCreds(ctx context.Context) (string, string, error) {
+	cid, csec, _, err := h.resolveOAuthCredsForApp(ctx, "")
+	return cid, csec, err
 }
 
 // ConnectGoogle generates an OAuth2 consent URL for connecting a secondary Gmail account.
@@ -122,7 +137,7 @@ func (h *MigrateHandler) ConnectGoogle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "Global 100-user Google OAuth limit reached.")
 		return
 	}
-	cid, _, err := h.resolveOAuthCreds(r.Context())
+	cid, _, appID, err := h.resolveOAuthCredsForApp(r.Context(), "")
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
 		return
@@ -143,6 +158,7 @@ func (h *MigrateHandler) ConnectGoogle(w http.ResponseWriter, r *http.Request) {
 	h.states[state] = migrateAuthState{
 		UserID:      uid,
 		RedirectURI: redirectURI,
+		OAuthAppID:  appID,
 		ExpiresAt:   time.Now().Add(10 * time.Minute),
 	}
 	h.mu.Unlock()
@@ -179,7 +195,7 @@ func (h *MigrateHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	cid, csec, err := h.resolveOAuthCreds(r.Context())
+	cid, csec, appID, err := h.resolveOAuthCredsForApp(r.Context(), st.OAuthAppID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -237,8 +253,15 @@ func (h *MigrateHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		if canSave {
-			if saved, saveErr := h.Store.SaveLinkedGmail(r.Context(), st.UserID, email, tok.RefreshToken); saveErr == nil {
+			var appPtr *string
+			if appID != "" {
+				appPtr = &appID
+			}
+			if saved, saveErr := h.Store.SaveLinkedGmailWithApp(r.Context(), st.UserID, email, tok.RefreshToken, appPtr); saveErr == nil {
 				sessionID = saved.ID
+			}
+			if appID != "" {
+				_ = h.Store.RecordOAuthConsentedEmail(r.Context(), appID, email)
 			}
 		}
 	}
@@ -261,6 +284,7 @@ func (h *MigrateHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) 
 		Email:        email,
 		AccessToken:  tok.AccessToken,
 		RefreshToken: tok.RefreshToken,
+		OAuthAppID:   appID,
 		ExpiresAt:    time.Now().Add(time.Duration(exp) * time.Second),
 	}
 	h.mu.Unlock()
@@ -300,8 +324,8 @@ func (h *MigrateHandler) fetchSourceEmail(ctx context.Context, accessToken strin
 	return "secondary-gmail"
 }
 
-func (h *MigrateHandler) refreshSourceToken(ctx context.Context, refreshToken string) (string, int, error) {
-	cid, csec, err := h.resolveOAuthCreds(ctx)
+func (h *MigrateHandler) refreshSourceToken(ctx context.Context, refreshToken, oauthAppID string) (string, int, error) {
+	cid, csec, _, err := h.resolveOAuthCredsForApp(ctx, oauthAppID)
 	if err != nil {
 		return "", 0, err
 	}
@@ -347,6 +371,7 @@ func (h *MigrateHandler) getSession(sessionID, userID string) (sourceDriveSessio
 
 	refreshTok := sess.RefreshToken
 	email := sess.Email
+	appID := sess.OAuthAppID
 	if refreshTok == "" {
 		saved, err := h.Store.GetLinkedGmail(ctx, sessionID, userID)
 		if err != nil {
@@ -354,12 +379,15 @@ func (h *MigrateHandler) getSession(sessionID, userID string) (sourceDriveSessio
 		}
 		refreshTok = saved.RefreshToken
 		email = saved.Email
+		if saved.OAuthAppID != nil {
+			appID = *saved.OAuthAppID
+		}
 	}
 	if refreshTok == "" {
 		return sourceDriveSession{}, false
 	}
 
-	newAccess, exp, err := h.refreshSourceToken(ctx, refreshTok)
+	newAccess, exp, err := h.refreshSourceToken(ctx, refreshTok, appID)
 	if err != nil {
 		return sourceDriveSession{}, false
 	}
@@ -368,6 +396,7 @@ func (h *MigrateHandler) getSession(sessionID, userID string) (sourceDriveSessio
 		Email:        email,
 		AccessToken:  newAccess,
 		RefreshToken: refreshTok,
+		OAuthAppID:   appID,
 		ExpiresAt:    time.Now().Add(time.Duration(exp) * time.Second),
 	}
 	h.mu.Lock()
@@ -1595,4 +1624,215 @@ func (h *MigrateHandler) ImportAlbumToGmail(w http.ResponseWriter, r *http.Reque
 		"folder_name":    folderName,
 		"imported_count": copied,
 	})
+}
+
+// GetLinkedGmailQuota returns storage quota (limit, usage, free) for a connected Gmail account.
+func (h *MigrateHandler) GetLinkedGmailQuota(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	sessionID := chi.URLParam(r, "session_id")
+	sess, ok := h.getSession(sessionID, uid)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "gmail session expired or not found")
+		return
+	}
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, "https://www.googleapis.com/drive/v3/about?fields=storageQuota", nil)
+	req.Header.Set("Authorization", "Bearer "+sess.AccessToken)
+	res, err := h.client.Do(req)
+	if err != nil || res.StatusCode != http.StatusOK {
+		writeError(w, http.StatusBadGateway, "failed to fetch Gmail Drive quota")
+		return
+	}
+	defer res.Body.Close()
+
+	var parsed struct {
+		StorageQuota struct {
+			Limit int64 `json:"limit,string"`
+			Usage int64 `json:"usage,string"`
+		} `json:"storageQuota"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&parsed); err != nil {
+		writeError(w, http.StatusBadGateway, "invalid quota response")
+		return
+	}
+	free := parsed.StorageQuota.Limit - parsed.StorageQuota.Usage
+	if free < 0 {
+		free = 0
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"email":       sess.Email,
+		"limit_bytes": parsed.StorageQuota.Limit,
+		"used_bytes":  parsed.StorageQuota.Usage,
+		"free_bytes":  free,
+	})
+}
+
+type exportToGmailRequest struct {
+	TargetSessionID string  `json:"target_session_id"`
+	FolderID        *string `json:"folder_id"`
+}
+
+// StartExportToGmail streams files from the user's Dshare Vault into a "Dshare_Export" folder in their connected Gmail Drive.
+func (h *MigrateHandler) StartExportToGmail(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	var req exportToGmailRequest
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.TargetSessionID) == "" {
+		writeError(w, http.StatusBadRequest, "target_session_id is required")
+		return
+	}
+	sess, ok := h.getSession(strings.TrimSpace(req.TargetSessionID), uid)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "target Gmail session expired or not found")
+		return
+	}
+	if h.Drive == nil || !h.Drive.IsConfigured() {
+		writeError(w, http.StatusPreconditionFailed, "Master Google Drive is not configured")
+		return
+	}
+
+	allFiles, err := h.Store.ListFiles(r.Context(), uid, req.FolderID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list vault files")
+		return
+	}
+	var exportFiles []db.FileRecord
+	var totalBytes int64
+	for _, f := range allFiles {
+		if !f.IsFolder {
+			exportFiles = append(exportFiles, f)
+			totalBytes += f.SizeBytes
+		}
+	}
+	if len(exportFiles) == 0 {
+		writeError(w, http.StatusBadRequest, "no files found in selected vault folder to export")
+		return
+	}
+
+	job, err := h.Store.CreateMigrationJob(r.Context(), uid, "My Vault -> "+sess.Email)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create export job")
+		return
+	}
+	_ = h.Store.UpdateMigrationJobTotals(r.Context(), job.ID, "running", len(exportFiles), totalBytes)
+
+	jobCtx, cancel := context.WithCancel(context.Background())
+	h.mu.Lock()
+	h.cancels[job.ID] = cancel
+	h.mu.Unlock()
+
+	go func() {
+		defer cancel()
+		defer func() {
+			h.mu.Lock()
+			delete(h.cancels, job.ID)
+			h.mu.Unlock()
+		}()
+
+		targetFolderID, fErr := h.createFolderInAccount(jobCtx, sess.AccessToken, "Dshare_Export_"+time.Now().Format("20060102_1504"), "")
+		if fErr != nil {
+			msg := "failed to create Dshare_Export folder in Gmail Drive: " + fErr.Error()
+			_ = h.Store.FinishMigrationJob(context.Background(), job.ID, "failed", nil, &msg)
+			return
+		}
+
+		for _, f := range exportFiles {
+			if jobCtx.Err() != nil {
+				return
+			}
+			dlRes, dlErr := h.Drive.OpenDownloadStream(jobCtx, f.DriveFileID, "")
+			if dlErr != nil {
+				continue
+			}
+			if dlRes.StatusCode >= 400 {
+				dlRes.Body.Close()
+				continue
+			}
+			upErr := h.uploadStreamToGmailDrive(jobCtx, sess.AccessToken, f.Name, f.MimeType, targetFolderID, f.SizeBytes, dlRes.Body)
+			dlRes.Body.Close()
+			if upErr != nil {
+				if strings.Contains(upErr.Error(), "storageQuotaExceeded") || strings.Contains(upErr.Error(), "403") {
+					msg := "Target Gmail Drive storage is full (15GB limit). Free up space or use another Gmail."
+					_ = h.Store.FinishMigrationJob(context.Background(), job.ID, "failed", nil, &msg)
+					return
+				}
+				continue
+			}
+			_ = h.Store.IncrementMigrationProgress(context.Background(), job.ID, f.SizeBytes)
+		}
+		_ = h.Store.FinishMigrationJob(context.Background(), job.ID, "completed", nil, nil)
+	}()
+
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+}
+
+func (h *MigrateHandler) createFolderInAccount(ctx context.Context, accessToken, name, parentID string) (string, error) {
+	payload := map[string]any{
+		"name":     name,
+		"mimeType": "application/vnd.google-apps.folder",
+	}
+	if parentID != "" {
+		payload["parents"] = []string{parentID}
+	}
+	b, _ := json.Marshal(payload)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.googleapis.com/drive/v3/files", bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := h.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return "", fmt.Errorf("status %d: %s", res.StatusCode, string(errBody))
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil || out.ID == "" {
+		return "", fmt.Errorf("invalid folder response")
+	}
+	return out.ID, nil
+}
+
+func (h *MigrateHandler) uploadStreamToGmailDrive(ctx context.Context, accessToken, name, mimeType, parentID string, sizeBytes int64, body io.Reader) error {
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	meta, _ := json.Marshal(map[string]any{
+		"name":     name,
+		"parents":  []string{parentID},
+		"mimeType": mimeType,
+	})
+	initReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable", bytes.NewReader(meta))
+	initReq.Header.Set("Authorization", "Bearer "+accessToken)
+	initReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
+	if sizeBytes > 0 {
+		initReq.Header.Set("X-Upload-Content-Length", strconv.FormatInt(sizeBytes, 10))
+	}
+	initRes, err := h.client.Do(initReq)
+	if err != nil {
+		return err
+	}
+	initRes.Body.Close()
+	uploadURL := initRes.Header.Get("Location")
+	if initRes.StatusCode >= 400 || uploadURL == "" {
+		return fmt.Errorf("init upload failed (%d)", initRes.StatusCode)
+	}
+
+	upReq, _ := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, body)
+	upReq.Header.Set("Content-Type", mimeType)
+	if sizeBytes > 0 {
+		upReq.ContentLength = sizeBytes
+	}
+	upClient := &http.Client{Timeout: 0}
+	upRes, err := upClient.Do(upReq)
+	if err != nil {
+		return err
+	}
+	defer upRes.Body.Close()
+	if upRes.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(upRes.Body, 512))
+		return fmt.Errorf("upload failed (%d): %s", upRes.StatusCode, string(errBody))
+	}
+	return nil
 }

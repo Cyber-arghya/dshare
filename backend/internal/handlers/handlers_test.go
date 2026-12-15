@@ -112,6 +112,9 @@ func (m *mockStore) GetTotalCommittedModRemaining(ctx context.Context) (int64, e
 func (m *mockStore) NotifyAdmins(ctx context.Context, typ, title, message, actionType, actionRefID string) error {
 	return nil
 }
+func (m *mockStore) NotifyUser(ctx context.Context, userID, typ, title, message, actionType, actionRefID string) error {
+	return nil
+}
 func (m *mockStore) ListNotifications(ctx context.Context, userID string) ([]db.NotificationRecord, error) {
 	return nil, nil
 }
@@ -387,6 +390,9 @@ func (m *mockStore) DeleteMigrationJob(ctx context.Context, jobID, userID string
 func (m *mockStore) SaveLinkedGmail(ctx context.Context, userID, email, refreshToken string) (*db.LinkedGmail, error) {
 	return &db.LinkedGmail{ID: "lg-1", UserID: userID, Email: email}, nil
 }
+func (m *mockStore) SaveLinkedGmailWithApp(ctx context.Context, userID, email, refreshToken string, oauthAppID *string) (*db.LinkedGmail, error) {
+	return &db.LinkedGmail{ID: "lg-1", UserID: userID, Email: email, OAuthAppID: oauthAppID}, nil
+}
 func (m *mockStore) ListLinkedGmails(ctx context.Context, userID string) ([]db.LinkedGmail, error) {
 	return nil, nil
 }
@@ -395,6 +401,36 @@ func (m *mockStore) GetLinkedGmail(ctx context.Context, id, userID string) (*db.
 }
 func (m *mockStore) DeleteLinkedGmail(ctx context.Context, id, userID string) error {
 	return nil
+}
+func (m *mockStore) ListOAuthApps(ctx context.Context) ([]db.OAuthAppRecord, error) { return nil, nil }
+func (m *mockStore) GetActiveOAuthApp(ctx context.Context) (*db.OAuthAppRecord, error) {
+	return nil, db.ErrNotFound
+}
+func (m *mockStore) GetOAuthAppByID(ctx context.Context, id string) (*db.OAuthAppRecord, error) {
+	return nil, db.ErrNotFound
+}
+func (m *mockStore) CreateOAuthApp(ctx context.Context, name, clientID, clientSecret string, capLimit, priorOffset int, activate bool) (*db.OAuthAppRecord, error) {
+	return &db.OAuthAppRecord{ID: "oa-1", Name: name, ClientID: clientID, CapLimit: capLimit}, nil
+}
+func (m *mockStore) ActivateOAuthApp(ctx context.Context, id string) error { return nil }
+func (m *mockStore) UpdateOAuthApp(ctx context.Context, id string, capLimit, priorOffset int) error {
+	return nil
+}
+func (m *mockStore) RecordOAuthConsentedEmail(ctx context.Context, appID, email string) error { return nil }
+func (m *mockStore) CreateDataExportRequest(ctx context.Context, userID string) (*db.DataExportRequestRecord, error) {
+	return &db.DataExportRequestRecord{ID: "ex-1", UserID: userID, Status: "pending"}, nil
+}
+func (m *mockStore) ListDataExportRequests(ctx context.Context) ([]db.DataExportRequestRecord, error) {
+	return nil, nil
+}
+func (m *mockStore) GetUserLatestDataExportRequest(ctx context.Context, userID string) (*db.DataExportRequestRecord, error) {
+	return nil, db.ErrNotFound
+}
+func (m *mockStore) FulfillDataExportRequest(ctx context.Context, id, driveURL, permissionID string) (*db.DataExportRequestRecord, error) {
+	return &db.DataExportRequestRecord{ID: id, Status: "ready", DriveURL: &driveURL}, nil
+}
+func (m *mockStore) RevokeDataExportRequest(ctx context.Context, id string) (*db.DataExportRequestRecord, error) {
+	return &db.DataExportRequestRecord{ID: id, Status: "revoked"}, nil
 }
 
 type mockDrive struct {
@@ -450,6 +486,12 @@ func (m *mockDrive) GetDriveQuota(ctx context.Context) (*gdrive.DriveQuota, erro
 }
 func (m *mockDrive) OpenThumbnailStream(ctx context.Context, driveFileID string) (*http.Response, error) {
 	return nil, nil
+}
+func (m *mockDrive) ShareFolderAnyoneReadOnly(ctx context.Context, folderID string) (string, string, error) {
+	return "https://drive.google.com/drive/folders/" + folderID, "perm-1", nil
+}
+func (m *mockDrive) RevokePermission(ctx context.Context, fileID, permissionID string) error {
+	return nil
 }
 
 func withAuthUser(r *http.Request, userID string) *http.Request {

@@ -46,6 +46,8 @@ type DriveClient interface {
 	DeleteFile(ctx context.Context, driveFileID string) error
 	OpenDownloadStream(ctx context.Context, driveFileID, rangeHeader string) (*http.Response, error)
 	OpenThumbnailStream(ctx context.Context, driveFileID string) (*http.Response, error)
+	ShareFolderAnyoneReadOnly(ctx context.Context, folderID string) (string, string, error)
+	RevokePermission(ctx context.Context, fileID, permissionID string) error
 }
 
 // GoogleDriveManager manages OAuth2 access tokens and calls Google Drive API v3.
@@ -615,4 +617,67 @@ func (g *GoogleDriveManager) GetDriveQuota(ctx context.Context) (*DriveQuota, er
 		Limit: parsed.StorageQuota.Limit,
 		Usage: parsed.StorageQuota.Usage,
 	}, nil
+}
+
+// ShareFolderAnyoneReadOnly grants anyone-with-link reader permission and returns the Drive folder URL and permission ID.
+func (g *GoogleDriveManager) ShareFolderAnyoneReadOnly(ctx context.Context, folderID string) (string, string, error) {
+	token, err := g.GetAccessToken(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	bodyBytes, _ := json.Marshal(map[string]string{
+		"type": "anyone",
+		"role": "reader",
+	})
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s/permissions?fields=id", url.PathEscape(folderID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	res, err := g.httpClient.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return "", "", fmt.Errorf("drive share permission failed (%d): %s", res.StatusCode, string(b))
+	}
+	var perm struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&perm); err != nil {
+		return "", "", err
+	}
+	return "https://drive.google.com/drive/folders/" + folderID + "?usp=sharing", perm.ID, nil
+}
+
+// RevokePermission deletes a Drive permission on a file or folder.
+func (g *GoogleDriveManager) RevokePermission(ctx context.Context, fileID, permissionID string) error {
+	if permissionID == "" {
+		return nil
+	}
+	token, err := g.GetAccessToken(ctx)
+	if err != nil {
+		return err
+	}
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s/permissions/%s", url.PathEscape(fileID), url.PathEscape(permissionID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	res, err := g.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusNoContent && res.StatusCode != http.StatusOK && res.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("drive revoke permission failed (%d)", res.StatusCode)
+	}
+	return nil
 }

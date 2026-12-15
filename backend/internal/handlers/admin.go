@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -138,18 +139,23 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if req.MaxLinkedGmails != nil {
+	if req.MaxLinkedGmails != nil && targetUser.Role != "admin" {
 		if *req.MaxLinkedGmails < 0 {
 			writeError(w, http.StatusBadRequest, "max_linked_gmails cannot be negative")
 			return
 		}
 		if stats, sErr := h.Store.GetSystemStats(r.Context()); sErr == nil && stats.GmailPoolCap > 0 {
-			otherAllocated := stats.GmailPoolAllocated - targetUser.MaxLinkedGmails
-			if otherAllocated < 0 {
-				otherAllocated = 0
+			currentUnlinked := targetUser.MaxLinkedGmails - targetUser.LinkedGmailsCount
+			if currentUnlinked < 0 {
+				currentUnlinked = 0
 			}
-			if otherAllocated+*req.MaxLinkedGmails > stats.GmailPoolCap {
-				writeError(w, http.StatusBadRequest, "exceeds 100-user Google OAuth Gmail pool limit")
+			requestedUnlinked := *req.MaxLinkedGmails - targetUser.LinkedGmailsCount
+			if requestedUnlinked < 0 {
+				requestedUnlinked = 0
+			}
+			maxAllowed := targetUser.LinkedGmailsCount + stats.GmailPoolRemaining + currentUnlinked
+			if requestedUnlinked > stats.GmailPoolRemaining+currentUnlinked {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("Cannot allocate %d Gmail slots: only %d slots available in active OAuth project (%d/%d used). Add a new OAuth Project in Coupons & bKash.", *req.MaxLinkedGmails, maxAllowed, stats.GmailPoolUsed, stats.GmailPoolCap))
 				return
 			}
 		}
@@ -157,11 +163,11 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "failed to update gmail slot limit")
 			return
 		}
-	} else if req.CanOAuthMigrate != nil {
+	} else if req.CanOAuthMigrate != nil && targetUser.Role != "admin" {
 		if *req.CanOAuthMigrate && targetUser.MaxLinkedGmails == 0 {
 			if stats, sErr := h.Store.GetSystemStats(r.Context()); sErr == nil && stats.GmailPoolCap > 0 {
-				if stats.GmailPoolAllocated+1 > stats.GmailPoolCap {
-					writeError(w, http.StatusBadRequest, "100-user Google OAuth Gmail pool is full")
+				if stats.GmailPoolRemaining < 1 {
+					writeError(w, http.StatusBadRequest, fmt.Sprintf("Cannot enable Gmail OAuth: 0 slots available in active OAuth project (%d/%d used). Add & activate a new OAuth Project in Admin -> Coupons & bKash.", stats.GmailPoolUsed, stats.GmailPoolCap))
 					return
 				}
 			}
@@ -404,4 +410,225 @@ func (h *AdminHandler) MarkAllNotificationsRead(w http.ResponseWriter, r *http.R
 	uid, _ := UserIDFromContext(r.Context())
 	_ = h.Store.MarkAllNotificationsRead(r.Context(), uid)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "all_read"})
+}
+
+// ListOAuthApps returns all configured Google OAuth migration projects and their 100-user cap usage.
+func (h *AdminHandler) ListOAuthApps(w http.ResponseWriter, r *http.Request) {
+	apps, err := h.Store.ListOAuthApps(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list oauth apps")
+		return
+	}
+	if apps == nil {
+		apps = []db.OAuthAppRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"oauth_apps": apps})
+}
+
+type createOAuthAppRequest struct {
+	Name            string `json:"name"`
+	ClientID        string `json:"client_id"`
+	ClientSecret    string `json:"client_secret"`
+	CapLimit        int    `json:"cap_limit"`
+	PriorUsedOffset int    `json:"prior_used_offset"`
+	Activate        bool   `json:"activate"`
+}
+
+// CreateOAuthApp registers a new Google Cloud OAuth project for zero-downtime 100-user cap rotation.
+func (h *AdminHandler) CreateOAuthApp(w http.ResponseWriter, r *http.Request) {
+	var req createOAuthAppRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	cid := strings.TrimSpace(req.ClientID)
+	csec := strings.TrimSpace(req.ClientSecret)
+	if name == "" || cid == "" || csec == "" {
+		writeError(w, http.StatusBadRequest, "name, client_id, and client_secret are required")
+		return
+	}
+	capLimit := req.CapLimit
+	if capLimit <= 0 {
+		capLimit = 100
+	}
+	prior := req.PriorUsedOffset
+	if prior < 0 {
+		prior = 0
+	}
+	app, err := h.Store.CreateOAuthApp(r.Context(), name, cid, csec, capLimit, prior, req.Activate)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create oauth app")
+		return
+	}
+	h.Hub.Broadcast("stats_updated")
+	writeJSON(w, http.StatusCreated, map[string]any{"oauth_app": app})
+}
+
+// ActivateOAuthApp switches the active Google OAuth project for new Gmail connections.
+func (h *AdminHandler) ActivateOAuthApp(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if err := h.Store.ActivateOAuthApp(r.Context(), id); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "oauth app not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to activate oauth app")
+		return
+	}
+	h.Hub.Broadcast("stats_updated")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "activated"})
+}
+
+type updateOAuthAppRequest struct {
+	CapLimit        int `json:"cap_limit"`
+	PriorUsedOffset int `json:"prior_used_offset"`
+}
+
+// UpdateOAuthApp updates cap_limit and prior_used_offset (e.g. syncing Google Console's lifetime counter).
+func (h *AdminHandler) UpdateOAuthApp(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req updateOAuthAppRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	capLimit := req.CapLimit
+	if capLimit <= 0 {
+		capLimit = 100
+	}
+	prior := req.PriorUsedOffset
+	if prior < 0 {
+		prior = 0
+	}
+	if err := h.Store.UpdateOAuthApp(r.Context(), id, capLimit, prior); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update oauth app")
+		return
+	}
+	h.Hub.Broadcast("stats_updated")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
+// RequestMyData allows any user to request a full Google Drive export link from the 5TB Vault Owner.
+func (h *AdminHandler) RequestMyData(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	user, err := h.Store.GetUserByID(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if latest, lErr := h.Store.GetUserLatestDataExportRequest(r.Context(), uid); lErr == nil && latest != nil && latest.Status == "pending" {
+		writeJSON(w, http.StatusOK, map[string]any{"request": latest})
+		return
+	}
+	reqRec, err := h.Store.CreateDataExportRequest(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create export request")
+		return
+	}
+	_ = h.Store.NotifyAdmins(r.Context(), "data_export", "Urgent: Data Export Request", fmt.Sprintf("%s (%s) requested a full vault download link.", user.Email, user.UIDCode), "view_exports", reqRec.ID)
+	h.Hub.Broadcast("export_requested")
+	writeJSON(w, http.StatusCreated, map[string]any{"request": reqRec})
+}
+
+// GetMyExportStatus returns the current user's latest "Request My Data" status and link if ready.
+func (h *AdminHandler) GetMyExportStatus(w http.ResponseWriter, r *http.Request) {
+	uid, _ := UserIDFromContext(r.Context())
+	reqRec, err := h.Store.GetUserLatestDataExportRequest(r.Context(), uid)
+	if errors.Is(err, db.ErrNotFound) {
+		writeJSON(w, http.StatusOK, map[string]any{"request": nil})
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load export status")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"request": reqRec})
+}
+
+// ListDataExportRequests returns all user data export requests for Admin.
+func (h *AdminHandler) ListDataExportRequests(w http.ResponseWriter, r *http.Request) {
+	list, err := h.Store.ListDataExportRequests(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list export requests")
+		return
+	}
+	if list == nil {
+		list = []db.DataExportRequestRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": list})
+}
+
+type fulfillExportRequest struct {
+	DriveURL string `json:"drive_url"`
+}
+
+// FulfillDataExportRequest shares the user's isolated Master Drive folder (or attaches a custom URL) and notifies the user.
+func (h *AdminHandler) FulfillDataExportRequest(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req fulfillExportRequest
+	_ = decodeJSON(r, &req)
+
+	list, err := h.Store.ListDataExportRequests(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load export requests")
+		return
+	}
+	var target *db.DataExportRequestRecord
+	for i := range list {
+		if list[i].ID == id {
+			target = &list[i]
+			break
+		}
+	}
+	if target == nil {
+		writeError(w, http.StatusNotFound, "export request not found")
+		return
+	}
+
+	driveURL := strings.TrimSpace(req.DriveURL)
+	permID := ""
+	if driveURL == "" {
+		if h.Drive == nil || !h.Drive.IsConfigured() {
+			writeError(w, http.StatusPreconditionFailed, "Master Google Drive is not configured")
+			return
+		}
+		uURL, pID, sErr := h.Drive.ShareFolderAnyoneReadOnly(r.Context(), target.FolderID)
+		if sErr != nil {
+			writeError(w, http.StatusBadGateway, "failed to share user Drive folder: "+sErr.Error())
+			return
+		}
+		driveURL = uURL
+		permID = pID
+	}
+
+	updated, err := h.Store.FulfillDataExportRequest(r.Context(), id, driveURL, permID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save export link")
+		return
+	}
+	_ = h.Store.NotifyUser(r.Context(), target.UserID, "data_export_ready", "Your Data Export is Ready", "Admin shared your Google Drive export link. Open Import / Export to download.", "open_import", id)
+	h.Hub.Broadcast("export_updated")
+	writeJSON(w, http.StatusOK, map[string]any{"request": updated})
+}
+
+// RevokeDataExportRequest revokes the shared Google Drive permission and clears the export link.
+func (h *AdminHandler) RevokeDataExportRequest(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	list, err := h.Store.ListDataExportRequests(r.Context())
+	if err == nil {
+		for _, item := range list {
+			if item.ID == id && item.PermissionID != nil && *item.PermissionID != "" && h.Drive != nil && h.Drive.IsConfigured() {
+				_ = h.Drive.RevokePermission(r.Context(), item.FolderID, *item.PermissionID)
+				break
+			}
+		}
+	}
+	updated, err := h.Store.RevokeDataExportRequest(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to revoke export link")
+		return
+	}
+	h.Hub.Broadcast("export_updated")
+	writeJSON(w, http.StatusOK, map[string]any{"request": updated})
 }
