@@ -1,28 +1,81 @@
 param(
+    [Parameter(Position = 0)]
+    [ValidateSet("status", "start", "stop", "restart", "rebuild", "logs", "heal", "help")]
+    [string]$Action = "status",
     [switch]$Rebuild,
     [switch]$Watch
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$WslRepoRoot = ($RepoRoot -replace '\\', '/' -replace '^([A-Za-z]):', { "/mnt/$($args[0].Groups[1].Value.ToLower())" })
+$WslDistro = "Ubuntu-24.04"
 
-Write-Host "=== Starting Dshare 5TB Private Cloud (Single Docker Container) ===" -ForegroundColor Cyan
+if ($Watch) { $Action = "heal" }
+if ($Rebuild) { $Action = "rebuild" }
 
-# 1. Ensure Docker Engine is running inside WSL2 and bring up the single `dshare` container
-$composeCmd = if ($Rebuild) { "docker compose up -d --build" } else { "docker compose up -d" }
-wsl -d Ubuntu-24.04 -u root -- sh -c "service docker start >/dev/null 2>&1; cd '$WslRepoRoot' && $composeCmd"
-
-# 2. Trigger daily R2 backup (runs max once/day automatically to protect Free Tier)
-$BackupScript = Join-Path $PSScriptRoot "backup-to-r2.ps1"
-if (Test-Path $BackupScript) {
-    Write-Host "[Backup] Running daily R2 backup check..."
-    Start-Process -FilePath "powershell.exe" -ArgumentList "-ExecutionPolicy", "Bypass", "-File", "`"$BackupScript`"" -WindowStyle Hidden
+function Invoke-WslDshare([string]$SubCmd) {
+    wsl -d $WslDistro -u root -- /usr/local/bin/dshare $SubCmd
 }
 
-Write-Host "=== Dshare is LIVE in 1 container at http://localhost:3000 & https://cloud.arghya.bond ===" -ForegroundColor Green
+function Show-Status {
+    Invoke-WslDshare "status"
+    $startupVbs = Join-Path ([Environment]::GetFolderPath("Startup")) "dshare-autostart.vbs"
+    $task = Get-ScheduledTask -TaskName "DshareAutoStart" -ErrorAction SilentlyContinue
+    if ($task -or (Test-Path $startupVbs)) {
+        Write-Host "Auto-Start: ENABLED (PC Logon + Self-Heal Watchdog)" -ForegroundColor Green
+    } else {
+        Write-Host "Auto-Start: NOT INSTALLED" -ForegroundColor Yellow
+    }
+}
 
-if ($Watch) {
-    Write-Host "[Watchdog] Holding WSL2 Docker alive & monitoring dshare container..." -ForegroundColor Cyan
-    wsl -d Ubuntu-24.04 -u root -- sh -c "service docker start >/dev/null 2>&1; cd '$WslRepoRoot' && docker compose up -d && exec tail -f /dev/null"
+function Start-Dshare([bool]$DoBuild = $false) {
+    Write-Host "=== Starting Dshare Container ===" -ForegroundColor Cyan
+    $cmd = if ($DoBuild) { "rebuild" } else { "start" }
+    Invoke-WslDshare $cmd
+    $BackupScript = Join-Path $PSScriptRoot "backup-to-r2.ps1"
+    if (Test-Path $BackupScript) {
+        Start-Process -FilePath "powershell.exe" -ArgumentList "-ExecutionPolicy", "Bypass", "-File", "`"$BackupScript`"" -WindowStyle Hidden
+    }
+    $startupVbs = Join-Path ([Environment]::GetFolderPath("Startup")) "dshare-autostart.vbs"
+    $task = Get-ScheduledTask -TaskName "DshareAutoStart" -ErrorAction SilentlyContinue
+    if ($task -or (Test-Path $startupVbs)) {
+        Write-Host "Auto-Start: ENABLED (PC Logon + Self-Heal Watchdog)" -ForegroundColor Green
+    }
+}
+
+switch ($Action) {
+    "status" {
+        Show-Status
+    }
+    "start" {
+        Start-Dshare -DoBuild $false
+    }
+    "rebuild" {
+        Start-Dshare -DoBuild $true
+    }
+    "stop" {
+        Write-Host "=== Stopping Dshare Container ===" -ForegroundColor Yellow
+        Invoke-WslDshare "stop"
+    }
+    "restart" {
+        Write-Host "=== Restarting Dshare Container ===" -ForegroundColor Cyan
+        Invoke-WslDshare "restart"
+    }
+    "logs" {
+        Invoke-WslDshare "logs"
+    }
+    "heal" {
+        Write-Host "[Self-Heal] Starting Dshare watchdog (checks every 30s)..." -ForegroundColor Cyan
+        Invoke-WslDshare "heal"
+    }
+    "help" {
+        Write-Host "Usage: dshare <command>" -ForegroundColor Cyan
+        Write-Host "  status   - Show Docker, container, health, and auto-start info (default)"
+        Write-Host "  start    - Start Docker & Dshare container"
+        Write-Host "  stop     - Stop Dshare container"
+        Write-Host "  restart  - Restart Dshare container"
+        Write-Host "  rebuild  - Rebuild image & start container"
+        Write-Host "  logs     - Stream live container logs"
+        Write-Host "  heal     - Run 24/7 self-healing watchdog loop"
+    }
 }
