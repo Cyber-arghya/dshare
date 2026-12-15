@@ -23,3 +23,5 @@ key.properties
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+.cloudflared/

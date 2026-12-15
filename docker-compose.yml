@@ -16,11 +16,13 @@ services:
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
       API_URL: ${API_URL:-http://localhost:8080}
+      CLOUDFLARE_TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
     ports:
       - "3000:3000"
       - "8080:8080"
     volumes:
       - dshare_pgdata:/var/lib/postgresql/data
+      - ${CLOUDFLARED_DIR:-./.cloudflared}:/app/cloudflared:ro
 
 volumes:
   dshare_pgdata:

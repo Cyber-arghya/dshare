@@ -178,6 +178,9 @@ func (m *mockStore) ListUserTransfers(ctx context.Context, userID string) ([]db.
 func (m *mockStore) SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error {
 	return nil
 }
+func (m *mockStore) SetUserMaxLinkedGmails(ctx context.Context, userID string, maxGmails int) error {
+	return nil
+}
 func (m *mockStore) UpdateUserRole(ctx context.Context, userID, role string) error {
 	return nil
 }

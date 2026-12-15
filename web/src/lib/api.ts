@@ -26,6 +26,8 @@ export interface User {
   email: string;
   role: "admin" | "moderator" | "user";
   can_oauth_migrate?: boolean;
+  max_linked_gmails?: number;
+  linked_gmails_count?: number;
   storage_quota_bytes: number;
   storage_used_bytes: number;
   mod_pool_limit_bytes?: number;

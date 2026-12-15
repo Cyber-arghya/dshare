@@ -27,6 +27,8 @@ type User struct {
 	Role              string    `json:"role"`
 	IsActive          bool      `json:"is_active"`
 	CanOAuthMigrate   bool      `json:"can_oauth_migrate"`
+	MaxLinkedGmails   int       `json:"max_linked_gmails"`
+	LinkedGmailsCount int       `json:"linked_gmails_count"`
 	DriveRootFolderID string    `json:"drive_root_folder_id"`
 	StorageQuotaBytes int64     `json:"storage_quota_bytes"`
 	StorageUsedBytes  int64     `json:"storage_used_bytes"`
@@ -172,6 +174,9 @@ type SystemStats struct {
 	DriveUsedBytes     int64 `json:"drive_used_bytes"`
 	DriveFreeBytes     int64 `json:"drive_free_bytes"`
 	AvailablePoolBytes int64 `json:"available_pool_bytes"`
+	GmailPoolCap       int   `json:"gmail_pool_cap"`
+	GmailPoolAllocated int   `json:"gmail_pool_allocated"`
+	GmailPoolUsed      int   `json:"gmail_pool_used"`
 }
 
 // FileRecord represents a file or folder owned by a user.
@@ -301,6 +306,7 @@ type Store interface {
 	UpdateUserRole(ctx context.Context, userID, role string) error
 	SetUserActive(ctx context.Context, userID string, isActive bool) error
 	SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error
+	SetUserMaxLinkedGmails(ctx context.Context, userID string, maxGmails int) error
 	SetResetToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error
 	ResetPasswordByToken(ctx context.Context, tokenHash, newPasswordHash string) error
 	UpdateUserPassword(ctx context.Context, userID, newPasswordHash string) error
@@ -439,11 +445,11 @@ func (s *PgStore) CountUsers(ctx context.Context) (int64, error) {
 func (s *PgStore) CreateAdminUser(ctx context.Context, email, passwordHash, driveRootFolderID string, quotaBytes int64) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO users (email, password_hash, role, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes)
-		 VALUES ($1, $2, 'admin', TRUE, $3, $4)
-		 RETURNING id, uid_code, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, lifetime_paid_bdt, created_at`,
+		`INSERT INTO users (email, password_hash, role, can_oauth_migrate, max_linked_gmails, drive_root_folder_id, storage_quota_bytes)
+		 VALUES ($1, $2, 'admin', TRUE, 5, $3, $4)
+		 RETURNING id, uid_code, email, password_hash, role, is_active, can_oauth_migrate, max_linked_gmails, 0, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, lifetime_paid_bdt, created_at`,
 		email, passwordHash, driveRootFolderID, quotaBytes,
-	).Scan(&u.ID, &u.UIDCode, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
+	).Scan(&u.ID, &u.UIDCode, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.MaxLinkedGmails, &u.LinkedGmailsCount, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -508,9 +514,9 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 	err = tx.QueryRow(ctx,
 		`INSERT INTO users (email, password_hash, role, drive_root_folder_id, storage_quota_bytes, invited_by, billing_status, next_payment_at)
 		 VALUES ($1, $2, 'user', $3, $4, $5, 'active', TIMEZONE('utc', NOW()) + INTERVAL '30 days')
-		 RETURNING id, uid_code, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, lifetime_paid_bdt, created_at`,
+		 RETURNING id, uid_code, email, password_hash, role, is_active, can_oauth_migrate, max_linked_gmails, 0, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, lifetime_paid_bdt, created_at`,
 		email, passwordHash, driveRootFolderID, quotaBytes, createdBy,
-	).Scan(&u.ID, &u.UIDCode, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
+	).Scan(&u.ID, &u.UIDCode, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.MaxLinkedGmails, &u.LinkedGmailsCount, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -532,10 +538,12 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 func (s *PgStore) GetUserByEmail(ctx context.Context, email string) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, uid_code, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, lifetime_paid_bdt, created_at
-		 FROM users WHERE email = $1`,
+		`SELECT u.id, u.uid_code, u.email, u.password_hash, u.role, u.is_active, u.can_oauth_migrate, u.max_linked_gmails,
+		        (SELECT COUNT(*) FROM linked_gmails lg WHERE lg.user_id = u.id),
+		        u.drive_root_folder_id, u.storage_quota_bytes, u.storage_used_bytes, u.mod_pool_limit_bytes, u.mod_pool_used_bytes, u.invited_by, u.contact_phone, u.notes, u.next_payment_at, u.billing_status, u.wallet_balance_bdt, u.lifetime_paid_bdt, u.created_at
+		 FROM users u WHERE u.email = $1`,
 		email,
-	).Scan(&u.ID, &u.UIDCode, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
+	).Scan(&u.ID, &u.UIDCode, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.MaxLinkedGmails, &u.LinkedGmailsCount, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -548,10 +556,12 @@ func (s *PgStore) GetUserByEmail(ctx context.Context, email string) (*User, erro
 func (s *PgStore) GetUserByID(ctx context.Context, userID string) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, uid_code, email, password_hash, role, is_active, can_oauth_migrate, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, lifetime_paid_bdt, created_at
-		 FROM users WHERE id = $1`,
+		`SELECT u.id, u.uid_code, u.email, u.password_hash, u.role, u.is_active, u.can_oauth_migrate, u.max_linked_gmails,
+		        (SELECT COUNT(*) FROM linked_gmails lg WHERE lg.user_id = u.id),
+		        u.drive_root_folder_id, u.storage_quota_bytes, u.storage_used_bytes, u.mod_pool_limit_bytes, u.mod_pool_used_bytes, u.invited_by, u.contact_phone, u.notes, u.next_payment_at, u.billing_status, u.wallet_balance_bdt, u.lifetime_paid_bdt, u.created_at
+		 FROM users u WHERE u.id = $1`,
 		userID,
-	).Scan(&u.ID, &u.UIDCode, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
+	).Scan(&u.ID, &u.UIDCode, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.MaxLinkedGmails, &u.LinkedGmailsCount, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -581,7 +591,9 @@ func (s *PgStore) SetSetting(ctx context.Context, key, value string) error {
 
 func (s *PgStore) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT u.id, u.uid_code, u.email, u.password_hash, u.role, u.is_active, u.can_oauth_migrate, u.drive_root_folder_id,
+		`SELECT u.id, u.uid_code, u.email, u.password_hash, u.role, u.is_active, u.can_oauth_migrate, u.max_linked_gmails,
+		        (SELECT COUNT(*) FROM linked_gmails lg WHERE lg.user_id = u.id),
+		        u.drive_root_folder_id,
 		        u.storage_quota_bytes, u.storage_used_bytes, u.mod_pool_limit_bytes, u.mod_pool_used_bytes,
 		        u.invited_by, inv.email, u.contact_phone, u.notes, u.next_payment_at, u.billing_status, u.wallet_balance_bdt, u.lifetime_paid_bdt, u.created_at
 		 FROM users u
@@ -597,7 +609,7 @@ func (s *PgStore) ListUsers(ctx context.Context) ([]User, error) {
 	for rows.Next() {
 		var u User
 		if err := rows.Scan(
-			&u.ID, &u.UIDCode, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.DriveRootFolderID,
+			&u.ID, &u.UIDCode, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.MaxLinkedGmails, &u.LinkedGmailsCount, &u.DriveRootFolderID,
 			&u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes,
 			&u.InvitedBy, &u.InvitedByEmail, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt,
 		); err != nil {
@@ -688,7 +700,24 @@ func (s *PgStore) UpdateModPoolLimit(ctx context.Context, userID string, limitBy
 }
 
 func (s *PgStore) SetUserOAuthMigrate(ctx context.Context, userID string, allowed bool) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE users SET can_oauth_migrate = $1 WHERE id = $2`, allowed, userID)
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE users SET can_oauth_migrate = $1, max_linked_gmails = CASE WHEN $1 THEN GREATEST(max_linked_gmails, 1) ELSE 0 END WHERE id = $2`,
+		allowed, userID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) SetUserMaxLinkedGmails(ctx context.Context, userID string, maxGmails int) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE users SET max_linked_gmails = $1, can_oauth_migrate = ($1 > 0) WHERE id = $2`,
+		maxGmails, userID,
+	)
 	if err != nil {
 		return err
 	}
@@ -885,7 +914,7 @@ func (s *PgStore) MarkAllNotificationsRead(ctx context.Context, userID string) e
 }
 
 func (s *PgStore) GetSystemStats(ctx context.Context) (*SystemStats, error) {
-	var stats SystemStats
+	stats := SystemStats{GmailPoolCap: 100}
 	err := s.pool.QueryRow(ctx,
 		`SELECT
 			(SELECT COUNT(*) FROM users),
@@ -893,8 +922,14 @@ func (s *PgStore) GetSystemStats(ctx context.Context) (*SystemStats, error) {
 			(SELECT COUNT(*) FROM files WHERE is_folder = FALSE),
 			COALESCE((SELECT SUM(storage_used_bytes) FROM users), 0),
 			COALESCE((SELECT SUM(storage_quota_bytes) FROM users), 0),
-			(SELECT COUNT(*) FROM shared_links WHERE expires_at IS NULL OR expires_at > TIMEZONE('utc', NOW()))`,
-	).Scan(&stats.TotalUsers, &stats.ActiveUsers, &stats.TotalFiles, &stats.TotalUsedBytes, &stats.TotalQuotaBytes, &stats.ActiveShareLinks)
+			(SELECT COUNT(*) FROM shared_links WHERE expires_at IS NULL OR expires_at > TIMEZONE('utc', NOW())),
+			COALESCE((SELECT SUM(CASE WHEN can_oauth_migrate THEN GREATEST(max_linked_gmails, 1) ELSE 0 END) FROM users), 0),
+			(SELECT COUNT(*) FROM linked_gmails)`,
+	).Scan(
+		&stats.TotalUsers, &stats.ActiveUsers, &stats.TotalFiles,
+		&stats.TotalUsedBytes, &stats.TotalQuotaBytes, &stats.ActiveShareLinks,
+		&stats.GmailPoolAllocated, &stats.GmailPoolUsed,
+	)
 	if err != nil {
 		return nil, err
 	}

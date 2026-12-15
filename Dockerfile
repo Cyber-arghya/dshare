@@ -36,6 +36,7 @@ RUN sed -i 's/\r$//' /app/docker-entrypoint.sh /app/scripts/*.sh && chmod +x /ap
 COPY --from=web-builder --chown=dshare:dshare /web/public /app/web/public
 COPY --from=web-builder --chown=dshare:dshare /web/.next/standalone /app/web/
 COPY --from=web-builder --chown=dshare:dshare /web/.next/static /app/web/.next/static
+COPY --from=cloudflare/cloudflared:latest --chown=dshare:dshare /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 
 USER dshare
 EXPOSE 3000 8080

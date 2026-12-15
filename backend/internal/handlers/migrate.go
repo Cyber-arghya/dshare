@@ -107,6 +107,21 @@ func (h *MigrateHandler) ConnectGoogle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "Gmail OAuth migration is restricted. Ask your admin to enable it for your account.")
 		return
 	}
+	if user.Role != "admin" {
+		linked, _ := h.Store.ListLinkedGmails(r.Context(), uid)
+		limit := user.MaxLinkedGmails
+		if limit <= 0 {
+			limit = 1
+		}
+		if len(linked) >= limit {
+			writeError(w, http.StatusForbidden, fmt.Sprintf("Gmail limit reached (%d/%d linked). Ask your admin to increase your Gmail slots.", len(linked), limit))
+			return
+		}
+	}
+	if stats, sErr := h.Store.GetSystemStats(r.Context()); sErr == nil && stats.GmailPoolCap > 0 && stats.GmailPoolUsed >= stats.GmailPoolCap {
+		writeError(w, http.StatusForbidden, "Global 100-user Google OAuth limit reached.")
+		return
+	}
 	cid, _, err := h.resolveOAuthCreds(r.Context())
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
@@ -203,8 +218,28 @@ func (h *MigrateHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) 
 	email := h.fetchSourceEmail(r.Context(), tok.AccessToken)
 	sessionID := ""
 	if tok.RefreshToken != "" {
-		if saved, saveErr := h.Store.SaveLinkedGmail(r.Context(), st.UserID, email, tok.RefreshToken); saveErr == nil {
-			sessionID = saved.ID
+		canSave := true
+		if u, uErr := h.Store.GetUserByID(r.Context(), st.UserID); uErr == nil && u.Role != "admin" {
+			linked, _ := h.Store.ListLinkedGmails(r.Context(), st.UserID)
+			alreadyLinked := false
+			for _, lg := range linked {
+				if strings.EqualFold(lg.Email, email) {
+					alreadyLinked = true
+					break
+				}
+			}
+			limit := u.MaxLinkedGmails
+			if limit <= 0 {
+				limit = 1
+			}
+			if !alreadyLinked && len(linked) >= limit {
+				canSave = false
+			}
+		}
+		if canSave {
+			if saved, saveErr := h.Store.SaveLinkedGmail(r.Context(), st.UserID, email, tok.RefreshToken); saveErr == nil {
+				sessionID = saved.ID
+			}
 		}
 	}
 	if sessionID == "" {

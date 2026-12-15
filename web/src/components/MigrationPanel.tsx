@@ -46,11 +46,13 @@ export function MigrationPanel({
   onViewVault,
   onViewPhotos,
   canOAuthMigrate = false,
+  maxLinkedGmails = 1,
 }: {
   onComplete: () => void;
   onViewVault: () => void;
   onViewPhotos: () => void;
   canOAuthMigrate?: boolean;
+  maxLinkedGmails?: number;
 }) {
   const {
     zipState,
@@ -449,15 +451,19 @@ export function MigrationPanel({
             <button
               type="button"
               onClick={() => void handleConnectGmail()}
-              disabled={!canOAuthMigrate}
+              disabled={!canOAuthMigrate || accounts.length >= maxLinkedGmails}
               title={
-                canOAuthMigrate
-                  ? "Connect secondary Gmail via OAuth"
-                  : "Restricted by Admin — use Takeout ZIP or Drive Link above, or ask Admin to enable Gmail OAuth"
+                !canOAuthMigrate
+                  ? "Restricted by Admin — use Takeout ZIP or Drive Link above, or ask Admin to enable Gmail OAuth"
+                  : accounts.length >= maxLinkedGmails
+                    ? `Gmail limit reached (${accounts.length}/${maxLinkedGmails})`
+                    : "Connect secondary Gmail via OAuth"
               }
               className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45"
             >
-              {canOAuthMigrate ? "+ Add Gmail" : "Gmail OAuth (Admin Approval)"}
+              {canOAuthMigrate
+                ? `+ Add Gmail (${accounts.length}/${maxLinkedGmails})`
+                : "Gmail OAuth (Admin Approval)"}
             </button>
           </div>
 

@@ -120,7 +120,7 @@ Build a fast, secure, self-hosted **5TB Private Cloud** backed by a single maste
 
 ### For Admins
 1. Open `cloud.arghya.bond` (or `http://localhost:3000`). On first run, complete the **Setup Wizard** with Google OAuth Client ID/Secret and Master Drive folder ID.
-2. Go to the **Admin** tab to generate **one-time Invite Codes** with custom storage quotas (real-time **Max allowed GB** validation prevents over-allocating Drive space), assign **Moderator** pools, or manage users (quotas, billing, reset PW links).
+2. Go to the **Admin** tab to generate **one-time Invite Codes** with custom storage quotas (real-time **Max allowed GB** validation prevents over-allocating Drive space), assign **Moderator** pools, manage per-user **Gmail OAuth Slots** against the 100-user cap (`Gmail OAuth Pool` KPI), or manage users (quotas, billing, reset PW links).
 3. **bKash & Termux:API Auto-Verifier (Fresh Phone Minimum-Click Setup):**
    - Install **Termux** + **Termux:API** from F-Droid, allow **SMS** permission for **Termux:API**, and set **Battery -> Unrestricted** for both apps.
    - Configure Personal bKash Number & Dynamic Plans in **Admin -> Coupons & bKash**, copy `X-Webhook-Secret`, and run **1 line** in Termux:

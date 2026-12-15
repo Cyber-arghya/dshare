@@ -81,6 +81,9 @@ interface SystemStats {
   drive_used_bytes: number;
   drive_free_bytes: number;
   available_pool_bytes: number;
+  gmail_pool_cap?: number;
+  gmail_pool_allocated?: number;
+  gmail_pool_used?: number;
 }
 
 function daysSince(iso: string): number {
@@ -119,6 +122,7 @@ export function AdminConsole({
   const [modalNotes, setModalNotes] = useState("");
   const [modalNextPayment, setModalNextPayment] = useState("");
   const [modalBillingStatus, setModalBillingStatus] = useState("free");
+  const [modalMaxGmails, setModalMaxGmails] = useState("0");
   const [savingModal, setSavingModal] = useState(false);
   const [modalPayments, setModalPayments] = useState<PaymentRecord[]>([]);
   const [modalTab, setModalTab] = useState<"settings" | "payments">("settings");
@@ -142,6 +146,7 @@ export function AdminConsole({
       u.next_payment_at ? new Date(u.next_payment_at).toISOString().slice(0, 10) : ""
     );
     setModalBillingStatus(u.billing_status === "free" ? "free" : "active");
+    setModalMaxGmails(String(u.max_linked_gmails ?? (u.can_oauth_migrate ? 1 : 0)));
   }, []);
 
   const loadUserPayments = useCallback(async (userId: string) => {
@@ -312,6 +317,7 @@ export function AdminConsole({
         contact_phone: modalPhone.trim(),
         notes: modalNotes.trim(),
         billing_status: modalBillingStatus,
+        max_linked_gmails: Math.max(0, Number.parseInt(modalMaxGmails, 10) || 0),
       };
       const qGB = Number(modalQuotaGB);
       if (qGB > 0) payload.storage_quota_bytes = qGB * 1024 * 1024 * 1024;
@@ -546,7 +552,7 @@ export function AdminConsole({
 
       {/* System Stats */}
       {stats && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
             <div className="flex items-center gap-2 text-xs text-slate-400">
               <Users className="h-4 w-4 text-sky-400" /> Users
@@ -597,6 +603,19 @@ export function AdminConsole({
             </div>
             <p className="mt-2 text-2xl font-bold text-slate-100">{stats.active_share_links}</p>
             <p className="text-xs text-slate-500">Unexpired links</p>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <Users className="h-4 w-4 text-cyan-400" /> Gmail OAuth Pool
+            </div>
+            <p className="mt-2 text-2xl font-bold text-slate-100">
+              {stats.gmail_pool_used ?? 0} / {stats.gmail_pool_cap ?? 100}
+            </p>
+            <p className="text-xs text-slate-500">
+              {stats.gmail_pool_allocated ?? 0} allocated ·{" "}
+              {Math.max(0, (stats.gmail_pool_cap ?? 100) - (stats.gmail_pool_allocated ?? 0))} free
+            </p>
           </div>
         </div>
       )}
@@ -678,6 +697,11 @@ export function AdminConsole({
                     >
                       {u.is_active ? "Active" : "Suspended"}
                     </span>
+                    {u.can_oauth_migrate && (
+                      <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
+                        Gmail: {u.linked_gmails_count ?? 0}/{u.max_linked_gmails ?? 1}
+                      </span>
+                    )}
                     {u.billing_status && u.billing_status !== "free" && (
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
@@ -1468,6 +1492,33 @@ export function AdminConsole({
                   >
                     Gmail OAuth: {managedUser.can_oauth_migrate ? "ON" : "OFF"}
                   </button>
+
+                  {(() => {
+                    const gmailCap = stats?.gmail_pool_cap ?? 100;
+                    const otherAlloc = Math.max(
+                      0,
+                      (stats?.gmail_pool_allocated ?? 0) - (managedUser.max_linked_gmails ?? 0)
+                    );
+                    const maxGmailForUser = Math.max(0, gmailCap - otherAlloc);
+                    const overGmail = (Number.parseInt(modalMaxGmails, 10) || 0) > maxGmailForUser;
+                    return (
+                      <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1">
+                        <span className="text-[11px] text-slate-400">
+                          Max Gmails ({managedUser.linked_gmails_count ?? 0} used / {maxGmailForUser} avail):
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={maxGmailForUser}
+                          value={modalMaxGmails}
+                          onChange={(e) => setModalMaxGmails(e.target.value)}
+                          className={`w-14 rounded border bg-slate-900 px-1.5 py-0.5 text-center text-xs outline-none ${
+                            overGmail ? "border-rose-500 text-rose-300" : "border-slate-700 text-slate-100"
+                          }`}
+                        />
+                      </div>
+                    );
+                  })()}
 
                   <button
                     type="button"

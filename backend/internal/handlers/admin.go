@@ -28,6 +28,7 @@ type updateUserRequest struct {
 	IsActive          *bool      `json:"is_active"`
 	Role              *string    `json:"role"`
 	CanOAuthMigrate   *bool      `json:"can_oauth_migrate"`
+	MaxLinkedGmails   *int       `json:"max_linked_gmails"`
 	ModPoolLimitBytes *int64     `json:"mod_pool_limit_bytes"`
 	ContactPhone      *string    `json:"contact_phone"`
 	Notes             *string    `json:"notes"`
@@ -137,7 +138,34 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if req.CanOAuthMigrate != nil {
+	if req.MaxLinkedGmails != nil {
+		if *req.MaxLinkedGmails < 0 {
+			writeError(w, http.StatusBadRequest, "max_linked_gmails cannot be negative")
+			return
+		}
+		if stats, sErr := h.Store.GetSystemStats(r.Context()); sErr == nil && stats.GmailPoolCap > 0 {
+			otherAllocated := stats.GmailPoolAllocated - targetUser.MaxLinkedGmails
+			if otherAllocated < 0 {
+				otherAllocated = 0
+			}
+			if otherAllocated+*req.MaxLinkedGmails > stats.GmailPoolCap {
+				writeError(w, http.StatusBadRequest, "exceeds 100-user Google OAuth Gmail pool limit")
+				return
+			}
+		}
+		if err := h.Store.SetUserMaxLinkedGmails(r.Context(), targetID, *req.MaxLinkedGmails); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to update gmail slot limit")
+			return
+		}
+	} else if req.CanOAuthMigrate != nil {
+		if *req.CanOAuthMigrate && targetUser.MaxLinkedGmails == 0 {
+			if stats, sErr := h.Store.GetSystemStats(r.Context()); sErr == nil && stats.GmailPoolCap > 0 {
+				if stats.GmailPoolAllocated+1 > stats.GmailPoolCap {
+					writeError(w, http.StatusBadRequest, "100-user Google OAuth Gmail pool is full")
+					return
+				}
+			}
+		}
 		if err := h.Store.SetUserOAuthMigrate(r.Context(), targetID, *req.CanOAuthMigrate); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to update gmail oauth permission")
 			return

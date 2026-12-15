@@ -719,6 +719,7 @@ export default function HomePage() {
           onViewVault={() => switchTab("vault")}
           onViewPhotos={() => switchTab("photos")}
           canOAuthMigrate={Boolean(user.can_oauth_migrate || user.role === "admin")}
+          maxLinkedGmails={user.role === "admin" ? 100 : (user.max_linked_gmails ?? 1)}
         />
       ) : activeTab === "shares" ? (
         <MySharesPanel />
