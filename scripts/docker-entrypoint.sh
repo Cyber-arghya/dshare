@@ -21,12 +21,13 @@ if [ ! -f "$PGDATA/PG_VERSION" ]; then
 
   pg_ctl -D "$PGDATA" -l /tmp/postgres.log -o "-c listen_addresses=127.0.0.1 -k /run/postgresql" start
   PGPASSWORD="$POSTGRES_PASSWORD" createdb -h 127.0.0.1 -U "$POSTGRES_USER" "$POSTGRES_DB" || true
-  if [ -f /app/db/schema.sql ]; then
-    PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /app/db/schema.sql >/dev/null
-  fi
   echo "[dshare-container] Database initialized."
 else
   pg_ctl -D "$PGDATA" -l /tmp/postgres.log -o "-c listen_addresses=127.0.0.1 -k /run/postgresql" start
+fi
+
+if [ -f /app/db/schema.sql ]; then
+  PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /app/db/schema.sql >/dev/null
 fi
 
 cleanup() {

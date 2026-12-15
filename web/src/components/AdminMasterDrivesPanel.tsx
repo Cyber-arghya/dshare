@@ -258,6 +258,9 @@ export function AdminMasterDrivesPanel({ onChanged }: { onChanged?: () => void }
               Set as Active Write Target for new uploads
             </label>
           </div>
+          <p className="text-[11px] text-slate-400">
+            After approving in the popup tab, even if <code className="text-sky-300">localhost:8080</code> shows &quot;can&apos;t be reached&quot;, copy the full URL from that tab&apos;s address bar (containing <code className="text-sky-300">code=...</code>) and paste it below.
+          </p>
 
           <div className="flex flex-col gap-2 sm:flex-row">
             <input
