@@ -235,6 +235,32 @@ CREATE TABLE IF NOT EXISTS data_export_requests (
 );
 CREATE INDEX IF NOT EXISTS idx_data_export_requests_user ON data_export_requests(user_id, created_at DESC);
 
+-- 13. MULTI-MASTER DRIVE POOL (5TB + 5TB+ seamless expansion)
+CREATE TABLE IF NOT EXISTS master_drives (
+    id SERIAL PRIMARY KEY,
+    label VARCHAR(128) NOT NULL DEFAULT 'Primary Master Drive',
+    email VARCHAR(255) NOT NULL DEFAULT '',
+    client_id TEXT NOT NULL,
+    client_secret TEXT NOT NULL,
+    refresh_token TEXT NOT NULL,
+    root_folder_id VARCHAR(255) NOT NULL DEFAULT '',
+    is_write_target BOOLEAN NOT NULL DEFAULT FALSE,
+    is_readonly BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_drive_roots (
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    master_drive_id INT NOT NULL REFERENCES master_drives(id) ON DELETE CASCADE,
+    drive_root_folder_id VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW()) NOT NULL,
+    PRIMARY KEY (user_id, master_drive_id)
+);
+
+ALTER TABLE files ADD COLUMN IF NOT EXISTS master_drive_id INT NOT NULL DEFAULT 1;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS proof_master_drive_id INT NOT NULL DEFAULT 1;
+CREATE INDEX IF NOT EXISTS idx_files_master_drive ON files(master_drive_id);
+
 -- PERFORMANCE INDEXES
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_files_user_id ON files(user_id);

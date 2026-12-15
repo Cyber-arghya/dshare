@@ -438,8 +438,39 @@ func (m *mockStore) FulfillDataExportRequest(ctx context.Context, id, driveURL, 
 func (m *mockStore) RevokeDataExportRequest(ctx context.Context, id string) (*db.DataExportRequestRecord, error) {
 	return &db.DataExportRequestRecord{ID: id, Status: "revoked"}, nil
 }
+func (m *mockStore) RejectDataExportRequest(ctx context.Context, id string) (*db.DataExportRequestRecord, error) {
+	return &db.DataExportRequestRecord{ID: id, Status: "revoked"}, nil
+}
+func (m *mockStore) DeleteDataExportRequest(ctx context.Context, id string) error { return nil }
 func (m *mockStore) ListExpiredDataExportRequests(ctx context.Context, olderThan time.Duration) ([]db.DataExportRequestRecord, error) {
 	return nil, nil
+}
+func (m *mockStore) EnsurePrimaryMasterDrive(ctx context.Context, clientID, clientSecret, refreshToken, rootFolderID, email string) error {
+	return nil
+}
+func (m *mockStore) ListMasterDrives(ctx context.Context) ([]db.MasterDrive, error) {
+	return nil, nil
+}
+func (m *mockStore) ListMasterDrivesWithSecrets(ctx context.Context) ([]db.MasterDrive, error) {
+	return nil, nil
+}
+func (m *mockStore) CreateMasterDrive(ctx context.Context, d db.MasterDrive, setWriteTarget bool) (*db.MasterDrive, error) {
+	d.ID = 2
+	d.IsWriteTarget = setWriteTarget
+	return &d, nil
+}
+func (m *mockStore) UpdateMasterDrive(ctx context.Context, id int, label *string, isWriteTarget *bool, isReadOnly *bool) error {
+	return nil
+}
+func (m *mockStore) DeleteMasterDrive(ctx context.Context, id int) error { return nil }
+func (m *mockStore) GetUserDriveRoot(ctx context.Context, userID string, masterDriveID int) (string, error) {
+	return "", db.ErrNotFound
+}
+func (m *mockStore) SaveUserDriveRoot(ctx context.Context, userID string, masterDriveID int, folderID string) error {
+	return nil
+}
+func (m *mockStore) CreateFolderRecordOnDrive(ctx context.Context, userID string, parentFolderID *string, driveFileID, name string, masterDriveID int) (*db.FileRecord, error) {
+	return m.CreateFolderRecord(ctx, userID, parentFolderID, driveFileID, name)
 }
 
 type mockDrive struct {

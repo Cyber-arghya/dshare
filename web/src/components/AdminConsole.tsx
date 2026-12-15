@@ -22,6 +22,7 @@ import {
 import { API_BASE, apiFetch, ensureApiBase, formatBytes, getToken, User } from "@/lib/api";
 import { AdminCouponsPanel } from "@/components/AdminCouponsPanel";
 import { AdminOAuthAppsPanel } from "@/components/AdminOAuthAppsPanel";
+import { AdminMasterDrivesPanel } from "@/components/AdminMasterDrivesPanel";
 import { AdminExportRequestsPanel } from "@/components/AdminExportRequestsPanel";
 import { AdminBackupPanel } from "@/components/AdminBackupPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -1225,6 +1226,7 @@ export function AdminConsole({
       {isAdmin && adminSubTab === "settings" && (
         <div className="space-y-5">
           <AdminBackupPanel />
+          <AdminMasterDrivesPanel onChanged={() => void loadAll()} />
           <AdminOAuthAppsPanel onChanged={() => void loadAll()} />
           <AdminCouponsPanel />
         <section className="rounded-xl border border-slate-800 bg-slate-900">

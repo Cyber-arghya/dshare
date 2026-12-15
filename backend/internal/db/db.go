@@ -74,7 +74,8 @@ type PaymentRecord struct {
 	TrxID            *string    `json:"trx_id,omitempty"`
 	SenderPhone      *string    `json:"sender_phone,omitempty"`
 	PaymentTime      *string    `json:"payment_time,omitempty"`
-	ProofDriveFileID *string    `json:"proof_drive_file_id,omitempty"`
+	ProofDriveFileID   *string    `json:"proof_drive_file_id,omitempty"`
+	ProofMasterDriveID int        `json:"proof_master_drive_id"`
 	ApprovedBy       *string    `json:"approved_by,omitempty"`
 	Status           string     `json:"status"`
 	VerifiedAt       *time.Time `json:"verified_at,omitempty"`
@@ -228,7 +229,24 @@ type FileRecord struct {
 	IsStarred      bool       `json:"is_starred"`
 	TakenAt        *time.Time `json:"taken_at,omitempty"`
 	TrashedAt      *time.Time `json:"trashed_at,omitempty"`
+	MasterDriveID  int        `json:"master_drive_id"`
 	CreatedAt      time.Time  `json:"created_at"`
+}
+
+// MasterDrive represents a Master Google Drive account in the multi-master storage pool.
+type MasterDrive struct {
+	ID            int       `json:"id"`
+	Label         string    `json:"label"`
+	Email         string    `json:"email"`
+	ClientID      string    `json:"-"`
+	ClientSecret  string    `json:"-"`
+	RefreshToken  string    `json:"-"`
+	RootFolderID  string    `json:"root_folder_id"`
+	IsWriteTarget bool      `json:"is_write_target"`
+	IsReadOnly    bool      `json:"is_readonly"`
+	FileCount     int64     `json:"file_count"`
+	UsedDBBytes   int64     `json:"used_db_bytes"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // ShareLink represents a shareable public link with optional password and expiry.
@@ -244,12 +262,13 @@ type ShareLink struct {
 
 // ShareLinkWithFile joins a share link with its target file metadata.
 type ShareLinkWithFile struct {
-	Link        ShareLink
-	FileName    string
-	MimeType    string
-	SizeBytes   int64
-	DriveFileID string
-	IsFolder    bool
+	Link          ShareLink
+	FileName      string
+	MimeType      string
+	SizeBytes     int64
+	DriveFileID   string
+	MasterDriveID int
+	IsFolder      bool
 }
 
 // ShareLinkItem represents an active share link owned by a user for management UI.
@@ -429,6 +448,15 @@ type Store interface {
 	RejectDataExportRequest(ctx context.Context, id string) (*DataExportRequestRecord, error)
 	DeleteDataExportRequest(ctx context.Context, id string) error
 	ListExpiredDataExportRequests(ctx context.Context, olderThan time.Duration) ([]DataExportRequestRecord, error)
+	EnsurePrimaryMasterDrive(ctx context.Context, clientID, clientSecret, refreshToken, rootFolderID, email string) error
+	ListMasterDrives(ctx context.Context) ([]MasterDrive, error)
+	ListMasterDrivesWithSecrets(ctx context.Context) ([]MasterDrive, error)
+	CreateMasterDrive(ctx context.Context, d MasterDrive, setWriteTarget bool) (*MasterDrive, error)
+	UpdateMasterDrive(ctx context.Context, id int, label *string, isWriteTarget *bool, isReadOnly *bool) error
+	DeleteMasterDrive(ctx context.Context, id int) error
+	GetUserDriveRoot(ctx context.Context, userID string, masterDriveID int) (string, error)
+	SaveUserDriveRoot(ctx context.Context, userID string, masterDriveID int, folderID string) error
+	CreateFolderRecordOnDrive(ctx context.Context, userID string, parentFolderID *string, driveFileID, name string, masterDriveID int) (*FileRecord, error)
 }
 
 // PgStore implements Store backed by PostgreSQL (Supabase).
@@ -1252,10 +1280,10 @@ func (s *PgStore) ListTrashedFiles(ctx context.Context, userID string) ([]FileRe
 func (s *PgStore) GetFileByID(ctx context.Context, fileID, userID string) (*FileRecord, error) {
 	var f FileRecord
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, created_at
+		`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, master_drive_id, created_at
 		 FROM files WHERE id = $1 AND user_id = $2`,
 		fileID, userID,
-	).Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.CreatedAt)
+	).Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.MasterDriveID, &f.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1294,13 +1322,20 @@ func (s *PgStore) FindFileByHash(ctx context.Context, userID, fileHash string) (
 }
 
 func (s *PgStore) CreateFolderRecord(ctx context.Context, userID string, parentFolderID *string, driveFileID, name string) (*FileRecord, error) {
+	return s.CreateFolderRecordOnDrive(ctx, userID, parentFolderID, driveFileID, name, 1)
+}
+
+func (s *PgStore) CreateFolderRecordOnDrive(ctx context.Context, userID string, parentFolderID *string, driveFileID, name string, masterDriveID int) (*FileRecord, error) {
+	if masterDriveID <= 0 {
+		masterDriveID = 1
+	}
 	var f FileRecord
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO files (user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes)
-		 VALUES ($1, $2, $3, $4, 'application/vnd.google-apps.folder', TRUE, 0)
-		 RETURNING id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, created_at`,
-		userID, parentFolderID, driveFileID, name,
-	).Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.CreatedAt)
+		`INSERT INTO files (user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, master_drive_id)
+		 VALUES ($1, $2, $3, $4, 'application/vnd.google-apps.folder', TRUE, 0, $5)
+		 RETURNING id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, master_drive_id, created_at`,
+		userID, parentFolderID, driveFileID, name, masterDriveID,
+	).Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.MasterDriveID, &f.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1314,13 +1349,16 @@ func (s *PgStore) InsertFileAndIncrementUsage(ctx context.Context, rec FileRecor
 	}
 	defer tx.Rollback(ctx)
 
+	if rec.MasterDriveID <= 0 {
+		rec.MasterDriveID = 1
+	}
 	var inserted FileRecord
 	err = tx.QueryRow(ctx,
-		`INSERT INTO files (user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, taken_at)
-		 VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7, $8, $9)
-		 RETURNING id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, taken_at, created_at`,
-		rec.UserID, rec.ParentFolderID, rec.DriveFileID, rec.Name, rec.MimeType, rec.SizeBytes, rec.FileHash, rec.IsPhoto, rec.TakenAt,
-	).Scan(&inserted.ID, &inserted.UserID, &inserted.ParentFolderID, &inserted.DriveFileID, &inserted.Name, &inserted.MimeType, &inserted.IsFolder, &inserted.SizeBytes, &inserted.FileHash, &inserted.IsPhoto, &inserted.TakenAt, &inserted.CreatedAt)
+		`INSERT INTO files (user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, taken_at, master_drive_id)
+		 VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7, $8, $9, $10)
+		 RETURNING id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, taken_at, master_drive_id, created_at`,
+		rec.UserID, rec.ParentFolderID, rec.DriveFileID, rec.Name, rec.MimeType, rec.SizeBytes, rec.FileHash, rec.IsPhoto, rec.TakenAt, rec.MasterDriveID,
+	).Scan(&inserted.ID, &inserted.UserID, &inserted.ParentFolderID, &inserted.DriveFileID, &inserted.Name, &inserted.MimeType, &inserted.IsFolder, &inserted.SizeBytes, &inserted.FileHash, &inserted.IsPhoto, &inserted.TakenAt, &inserted.MasterDriveID, &inserted.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1511,14 +1549,14 @@ func (s *PgStore) GetShareLinkByToken(ctx context.Context, token string) (*Share
 	var res ShareLinkWithFile
 	err := s.pool.QueryRow(ctx,
 		`SELECT s.id, s.file_id, s.user_id, s.short_token, s.password_hash, s.expires_at, s.created_at,
-		        f.name, f.mime_type, f.size_bytes, f.drive_file_id, f.is_folder
+		        f.name, f.mime_type, f.size_bytes, f.drive_file_id, f.master_drive_id, f.is_folder
 		 FROM shared_links s
 		 JOIN files f ON f.id = s.file_id
 		 WHERE s.short_token = $1`,
 		token,
 	).Scan(
 		&res.Link.ID, &res.Link.FileID, &res.Link.UserID, &res.Link.ShortToken, &res.Link.PasswordHash, &res.Link.ExpiresAt, &res.Link.CreatedAt,
-		&res.FileName, &res.MimeType, &res.SizeBytes, &res.DriveFileID, &res.IsFolder,
+		&res.FileName, &res.MimeType, &res.SizeBytes, &res.DriveFileID, &res.MasterDriveID, &res.IsFolder,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -1594,7 +1632,7 @@ func (s *PgStore) GetSharedAlbumByToken(ctx context.Context, token string) (*Sha
 	}
 
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, is_starred, taken_at, trashed_at, created_at
+		`SELECT id, user_id, parent_folder_id, drive_file_id, name, mime_type, is_folder, size_bytes, file_hash, is_photo, is_starred, taken_at, trashed_at, master_drive_id, created_at
 		 FROM files
 		 WHERE id = ANY($1) AND user_id = $2 AND trashed_at IS NULL
 		 ORDER BY COALESCE(taken_at, created_at) DESC`,
@@ -1607,7 +1645,7 @@ func (s *PgStore) GetSharedAlbumByToken(ctx context.Context, token string) (*Sha
 
 	for rows.Next() {
 		var f FileRecord
-		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.IsStarred, &f.TakenAt, &f.TrashedAt, &f.CreatedAt); err != nil {
+		if err := rows.Scan(&f.ID, &f.UserID, &f.ParentFolderID, &f.DriveFileID, &f.Name, &f.MimeType, &f.IsFolder, &f.SizeBytes, &f.FileHash, &f.IsPhoto, &f.IsStarred, &f.TakenAt, &f.TrashedAt, &f.MasterDriveID, &f.CreatedAt); err != nil {
 			return nil, err
 		}
 		res.Files = append(res.Files, f)
@@ -2531,7 +2569,7 @@ func (s *PgStore) TransferWalletBalance(ctx context.Context, senderID, targetUID
 	_, _ = tx.Exec(ctx,
 		`INSERT INTO notifications (user_id, type, title, message, action_type, action_ref_id)
 		 VALUES ($1, 'wallet_transfer', 'Wallet Balance Received', $2, 'none', $3)`,
-		recvID, fmt.Sprintf("%s (%s) sent you ৳%d BDT.", senderEmail, senderUID, amountBDT), tr.ID,
+		recvID, fmt.Sprintf("%s (%s) sent you à§³%d BDT.", senderEmail, senderUID, amountBDT), tr.ID,
 	)
 
 	if err := tx.Commit(ctx); err != nil {
@@ -2846,4 +2884,169 @@ func (s *PgStore) ListExpiredDataExportRequests(ctx context.Context, olderThan t
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func (s *PgStore) EnsurePrimaryMasterDrive(ctx context.Context, clientID, clientSecret, refreshToken, rootFolderID, email string) error {
+	var cnt int
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM master_drives`).Scan(&cnt); err != nil {
+		return err
+	}
+	if cnt == 0 && refreshToken != "" {
+		_, err := s.pool.Exec(ctx,
+			`INSERT INTO master_drives (id, label, email, client_id, client_secret, refresh_token, root_folder_id, is_write_target, is_readonly)
+			 VALUES (1, 'Primary Master Drive', $1, $2, $3, $4, $5, TRUE, FALSE)
+			 ON CONFLICT (id) DO NOTHING`,
+			email, clientID, clientSecret, refreshToken, rootFolderID,
+		)
+		if err != nil {
+			return err
+		}
+		_, _ = s.pool.Exec(ctx, `SELECT setval(pg_get_serial_sequence('master_drives', 'id'), GREATEST(1, (SELECT MAX(id) FROM master_drives)))`)
+	}
+	_, _ = s.pool.Exec(ctx,
+		`INSERT INTO user_drive_roots (user_id, master_drive_id, drive_root_folder_id)
+		 SELECT id, 1, drive_root_folder_id FROM users
+		 WHERE drive_root_folder_id <> '' AND EXISTS (SELECT 1 FROM master_drives WHERE id = 1)
+		 ON CONFLICT (user_id, master_drive_id) DO NOTHING`,
+	)
+	return nil
+}
+
+func (s *PgStore) ListMasterDrives(ctx context.Context) ([]MasterDrive, error) {
+	return s.listMasterDrivesInternal(ctx, false)
+}
+
+func (s *PgStore) ListMasterDrivesWithSecrets(ctx context.Context) ([]MasterDrive, error) {
+	return s.listMasterDrivesInternal(ctx, true)
+}
+
+func (s *PgStore) listMasterDrivesInternal(ctx context.Context, withSecrets bool) ([]MasterDrive, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT m.id, m.label, m.email, m.client_id, m.client_secret, m.refresh_token, m.root_folder_id,
+		        m.is_write_target, m.is_readonly, m.created_at,
+		        COALESCE((SELECT COUNT(*) FROM files f WHERE f.master_drive_id = m.id AND f.is_folder = FALSE), 0)::BIGINT,
+		        COALESCE((SELECT SUM(f.size_bytes) FROM files f WHERE f.master_drive_id = m.id AND f.is_folder = FALSE), 0)::BIGINT
+		 FROM master_drives m
+		 ORDER BY m.id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MasterDrive
+	for rows.Next() {
+		var d MasterDrive
+		if err := rows.Scan(
+			&d.ID, &d.Label, &d.Email, &d.ClientID, &d.ClientSecret, &d.RefreshToken,
+			&d.RootFolderID, &d.IsWriteTarget, &d.IsReadOnly, &d.CreatedAt,
+			&d.FileCount, &d.UsedDBBytes,
+		); err != nil {
+			return nil, err
+		}
+		if !withSecrets {
+			d.ClientID = ""
+			d.ClientSecret = ""
+			d.RefreshToken = ""
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (s *PgStore) CreateMasterDrive(ctx context.Context, d MasterDrive, setWriteTarget bool) (*MasterDrive, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if setWriteTarget {
+		if _, err := tx.Exec(ctx, `UPDATE master_drives SET is_write_target = FALSE`); err != nil {
+			return nil, err
+		}
+	}
+	var out MasterDrive
+	err = tx.QueryRow(ctx,
+		`INSERT INTO master_drives (label, email, client_id, client_secret, refresh_token, root_folder_id, is_write_target, is_readonly)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		 RETURNING id, label, email, root_folder_id, is_write_target, is_readonly, created_at`,
+		d.Label, d.Email, d.ClientID, d.ClientSecret, d.RefreshToken, d.RootFolderID, setWriteTarget, d.IsReadOnly,
+	).Scan(&out.ID, &out.Label, &out.Email, &out.RootFolderID, &out.IsWriteTarget, &out.IsReadOnly, &out.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *PgStore) UpdateMasterDrive(ctx context.Context, id int, label *string, isWriteTarget *bool, isReadOnly *bool) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if isWriteTarget != nil && *isWriteTarget {
+		if _, err := tx.Exec(ctx, `UPDATE master_drives SET is_write_target = FALSE`); err != nil {
+			return err
+		}
+	}
+	tag, err := tx.Exec(ctx,
+		`UPDATE master_drives
+		 SET label = COALESCE($1, label),
+		     is_write_target = COALESCE($2, is_write_target),
+		     is_readonly = COALESCE($3, is_readonly)
+		 WHERE id = $4`,
+		label, isWriteTarget, isReadOnly, id,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *PgStore) DeleteMasterDrive(ctx context.Context, id int) error {
+	if id == 1 {
+		return fmt.Errorf("cannot delete primary master drive")
+	}
+	var cnt int64
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM files WHERE master_drive_id = $1`, id).Scan(&cnt); err != nil {
+		return err
+	}
+	if cnt > 0 {
+		return fmt.Errorf("master drive still holds %d file(s)", cnt)
+	}
+	tag, err := s.pool.Exec(ctx, `DELETE FROM master_drives WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PgStore) GetUserDriveRoot(ctx context.Context, userID string, masterDriveID int) (string, error) {
+	var folderID string
+	err := s.pool.QueryRow(ctx,
+		`SELECT drive_root_folder_id FROM user_drive_roots WHERE user_id = $1 AND master_drive_id = $2`,
+		userID, masterDriveID,
+	).Scan(&folderID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return folderID, err
+}
+
+func (s *PgStore) SaveUserDriveRoot(ctx context.Context, userID string, masterDriveID int, folderID string) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO user_drive_roots (user_id, master_drive_id, drive_root_folder_id)
+		 VALUES ($1, $2, $3)
+		 ON CONFLICT (user_id, master_drive_id) DO UPDATE SET drive_root_folder_id = EXCLUDED.drive_root_folder_id`,
+		userID, masterDriveID, folderID,
+	)
+	return err
 }

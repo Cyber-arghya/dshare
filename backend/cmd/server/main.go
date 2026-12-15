@@ -49,9 +49,33 @@ func main() {
 		_ = store.SetSetting(ctx, "master_drive_folder_id", cfg.MasterDriveFolderID)
 	}
 
+	drivePool := gdrive.NewMasterDrivePool(driveClient)
+	masterFolderID := cfg.MasterDriveFolderID
+	if masterFolderID == "" {
+		masterFolderID, _ = store.GetSetting(ctx, "master_drive_folder_id")
+	}
+	cid := cfg.GoogleClientID
+	csec := cfg.GoogleClientSecret
+	rtok := cfg.GoogleRefreshToken
+	if cid == "" {
+		cid, _ = store.GetSetting(ctx, "google_client_id")
+		csec, _ = store.GetSetting(ctx, "google_client_secret")
+		rtok, _ = store.GetSetting(ctx, "google_refresh_token")
+	}
+	if rtok != "" {
+		_ = store.EnsurePrimaryMasterDrive(ctx, cid, csec, rtok, masterFolderID, cfg.AdminGoogleEmail)
+	}
+	if drives, err := store.ListMasterDrivesWithSecrets(ctx); err == nil {
+		for _, d := range drives {
+			mgr := gdrive.NewGoogleDriveManager(d.ClientID, d.ClientSecret, d.RefreshToken)
+			drivePool.Register(d.ID, d.RootFolderID, d.IsWriteTarget, d.IsReadOnly, mgr)
+		}
+	}
+
 	setupHandler := &handlers.SetupHandler{
 		Store:     store,
 		Drive:     driveClient,
+		Pool:      drivePool,
 		JWTSecret: cfg.JWTSecret,
 		JWTExpiry: time.Duration(cfg.JWTExpirationHours) * time.Hour,
 	}
@@ -63,11 +87,14 @@ func main() {
 	}
 	eventHub := handlers.NewEventHub()
 	adminHandler := &handlers.AdminHandler{
-		Store:       store,
-		Drive:       driveClient,
-		Hub:         eventHub,
-		DatabaseURL: cfg.DatabaseURL,
-		R2:          r2Cfg,
+		Store:               store,
+		Drive:               driveClient,
+		Pool:                drivePool,
+		Hub:                 eventHub,
+		DatabaseURL:         cfg.DatabaseURL,
+		R2:                  r2Cfg,
+		DefaultClientID:     cid,
+		DefaultClientSecret: csec,
 	}
 	billingHandler := &handlers.BillingHandler{
 		Store: store,
@@ -78,6 +105,7 @@ func main() {
 	authHandler := &handlers.AuthHandler{
 		Store:               store,
 		Drive:               driveClient,
+		Pool:                drivePool,
 		MasterDriveFolderID: cfg.MasterDriveFolderID,
 		JWTSecret:           cfg.JWTSecret,
 		JWTExpiry:           time.Duration(cfg.JWTExpirationHours) * time.Hour,
@@ -87,11 +115,13 @@ func main() {
 	fileHandler := &handlers.FileHandler{
 		Store:     store,
 		Drive:     driveClient,
+		Pool:      drivePool,
 		JWTSecret: cfg.JWTSecret,
 	}
 	shareHandler := &handlers.ShareHandler{
 		Store: store,
 		Drive: driveClient,
+		Pool:  drivePool,
 	}
 	migrateHandler := handlers.NewMigrateHandler(
 		store,
@@ -253,6 +283,11 @@ func main() {
 			r.Delete("/admin/coupons/{id}", billingHandler.DeleteCouponAdmin)
 			r.Get("/admin/billing-settings", billingHandler.GetAdminBillingSettings)
 			r.Put("/admin/billing-settings", billingHandler.UpdateAdminBillingSettings)
+			r.Get("/admin/master-drives", adminHandler.ListMasterDrives)
+			r.Post("/admin/master-drives/auth-url", adminHandler.MasterDriveAuthURL)
+			r.Post("/admin/master-drives", adminHandler.CreateMasterDrive)
+			r.Patch("/admin/master-drives/{id}", adminHandler.UpdateMasterDrive)
+			r.Delete("/admin/master-drives/{id}", adminHandler.DeleteMasterDrive)
 			r.Get("/admin/oauth-apps", adminHandler.ListOAuthApps)
 			r.Post("/admin/oauth-apps", adminHandler.CreateOAuthApp)
 			r.Post("/admin/oauth-apps/{id}/activate", adminHandler.ActivateOAuthApp)

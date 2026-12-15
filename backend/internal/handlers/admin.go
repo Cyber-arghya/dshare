@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,11 +22,14 @@ import (
 
 // AdminHandler provides multi-user management, quota control, and system stats.
 type AdminHandler struct {
-	Store       db.Store
-	Drive       gdrive.DriveClient
-	Hub         *EventHub
-	DatabaseURL string
-	R2          backup.R2Config
+	Store               db.Store
+	Drive               gdrive.DriveClient
+	Pool                *gdrive.MasterDrivePool
+	Hub                 *EventHub
+	DatabaseURL         string
+	R2                  backup.R2Config
+	DefaultClientID     string
+	DefaultClientSecret string
 }
 
 type updateUserRequest struct {
@@ -54,11 +59,14 @@ func (h *AdminHandler) computeAvailablePool(ctx context.Context, stats *db.Syste
 }
 
 func (h *AdminHandler) maxAllowedPool(ctx context.Context) (int64, bool) {
-	if h.Drive == nil || !h.Drive.IsConfigured() {
-		return 0, false
+	var dq *gdrive.DriveQuota
+	if h.Pool != nil {
+		dq, _ = h.Pool.CombinedQuota(ctx)
 	}
-	dq, err := h.Drive.GetDriveQuota(ctx)
-	if err != nil || dq == nil || dq.Limit <= 0 {
+	if dq == nil && h.Drive != nil && h.Drive.IsConfigured() {
+		dq, _ = h.Drive.GetDriveQuota(ctx)
+	}
+	if dq == nil || dq.Limit <= 0 {
 		return 0, false
 	}
 	stats, err := h.Store.GetSystemStats(ctx)
@@ -76,13 +84,18 @@ func (h *AdminHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load system stats")
 		return
 	}
-	if h.Drive != nil && h.Drive.IsConfigured() {
-		if dq, err := h.Drive.GetDriveQuota(r.Context()); err == nil && dq != nil {
-			stats.DriveLimitBytes = dq.Limit
-			stats.DriveUsedBytes = dq.Usage
-			if dq.Limit > dq.Usage {
-				stats.DriveFreeBytes = dq.Limit - dq.Usage
-			}
+	var dq *gdrive.DriveQuota
+	if h.Pool != nil {
+		dq, _ = h.Pool.CombinedQuota(r.Context())
+	}
+	if dq == nil && h.Drive != nil && h.Drive.IsConfigured() {
+		dq, _ = h.Drive.GetDriveQuota(r.Context())
+	}
+	if dq != nil {
+		stats.DriveLimitBytes = dq.Limit
+		stats.DriveUsedBytes = dq.Usage
+		if dq.Limit > dq.Usage {
+			stats.DriveFreeBytes = dq.Limit - dq.Usage
 		}
 	}
 	stats.AvailablePoolBytes = h.computeAvailablePool(r.Context(), stats)
@@ -731,4 +744,203 @@ func (h *AdminHandler) DownloadBackup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(gzBytes)
+}
+
+func (h *AdminHandler) resolveMasterOAuthCreds(ctx context.Context, reqClientID, reqClientSecret string) (string, string) {
+	cid := strings.TrimSpace(reqClientID)
+	csec := strings.TrimSpace(reqClientSecret)
+	if cid == "" {
+		cid = strings.TrimSpace(h.DefaultClientID)
+	}
+	if csec == "" {
+		csec = strings.TrimSpace(h.DefaultClientSecret)
+	}
+	if cid == "" {
+		cid, _ = h.Store.GetSetting(ctx, "google_client_id")
+	}
+	if csec == "" {
+		csec, _ = h.Store.GetSetting(ctx, "google_client_secret")
+	}
+	return cid, csec
+}
+
+// ListMasterDrives returns all Master Drives in the pool with live Google Drive capacity metrics.
+func (h *AdminHandler) ListMasterDrives(w http.ResponseWriter, r *http.Request) {
+	drives, err := h.Store.ListMasterDrives(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list master drives")
+		return
+	}
+	_, perDrive := h.Pool.CombinedQuota(r.Context())
+	type masterDriveView struct {
+		db.MasterDrive
+		DriveLimitBytes int64 `json:"drive_limit_bytes"`
+		DriveUsedBytes  int64 `json:"drive_used_bytes"`
+	}
+	out := make([]masterDriveView, 0, len(drives))
+	for _, d := range drives {
+		v := masterDriveView{MasterDrive: d}
+		if dq, ok := perDrive[d.ID]; ok && dq != nil {
+			v.DriveLimitBytes = dq.Limit
+			v.DriveUsedBytes = dq.Usage
+		}
+		out = append(out, v)
+	}
+	cid, _ := h.resolveMasterOAuthCreds(r.Context(), "", "")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"drives":            out,
+		"has_default_oauth": cid != "",
+	})
+}
+
+// MasterDriveAuthURL constructs an OAuth2 consent URL for connecting an additional Master Drive.
+func (h *AdminHandler) MasterDriveAuthURL(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ClientID    string `json:"client_id"`
+		RedirectURI string `json:"redirect_uri"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	cid, _ := h.resolveMasterOAuthCreds(r.Context(), req.ClientID, "")
+	if cid == "" {
+		writeError(w, http.StatusBadRequest, "google client_id is not configured")
+		return
+	}
+	redirectURI := strings.TrimSpace(req.RedirectURI)
+	if redirectURI == "" {
+		redirectURI = "http://localhost:8080/migrate/google/callback"
+	}
+	params := url.Values{}
+	params.Set("client_id", cid)
+	params.Set("redirect_uri", redirectURI)
+	params.Set("response_type", "code")
+	params.Set("scope", "https://www.googleapis.com/auth/drive")
+	params.Set("access_type", "offline")
+	params.Set("prompt", "consent")
+	writeJSON(w, http.StatusOK, map[string]string{
+		"auth_url": "https://accounts.google.com/o/oauth2/v2/auth?" + params.Encode(),
+	})
+}
+
+// CreateMasterDrive exchanges an OAuth code, auto-creates PrivateCloud_Users, checks capacity, and registers the Drive.
+func (h *AdminHandler) CreateMasterDrive(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Label          string `json:"label"`
+		Email          string `json:"email"`
+		ClientID       string `json:"client_id"`
+		ClientSecret   string `json:"client_secret"`
+		AuthCode       string `json:"auth_code"`
+		RedirectURI    string `json:"redirect_uri"`
+		SetWriteTarget bool   `json:"set_write_target"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	cid, csec := h.resolveMasterOAuthCreds(r.Context(), req.ClientID, req.ClientSecret)
+	code := strings.TrimSpace(req.AuthCode)
+	if cid == "" || csec == "" || code == "" {
+		writeError(w, http.StatusBadRequest, "oauth client credentials and auth_code are required")
+		return
+	}
+	redirectURI := strings.TrimSpace(req.RedirectURI)
+	if redirectURI == "" {
+		redirectURI = "http://localhost:8080/migrate/google/callback"
+	}
+	probe := gdrive.NewGoogleDriveManager(cid, csec, "")
+	refreshTok, err := probe.ExchangeAuthCode(r.Context(), cid, csec, code, redirectURI)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	probe.Configure(cid, csec, refreshTok)
+	rootFolderID, err := probe.FindOrCreateRootFolder(r.Context(), "PrivateCloud_Users")
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "failed to provision PrivateCloud_Users on new master drive: "+err.Error())
+		return
+	}
+	dq, _ := probe.GetDriveQuota(r.Context())
+	label := strings.TrimSpace(req.Label)
+	if label == "" {
+		label = "Secondary Master Drive"
+	}
+	created, err := h.Store.CreateMasterDrive(r.Context(), db.MasterDrive{
+		Label:        label,
+		Email:        strings.TrimSpace(req.Email),
+		ClientID:     cid,
+		ClientSecret: csec,
+		RefreshToken: refreshTok,
+		RootFolderID: rootFolderID,
+	}, req.SetWriteTarget)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save master drive")
+		return
+	}
+	if h.Pool != nil {
+		h.Pool.Register(created.ID, created.RootFolderID, created.IsWriteTarget, created.IsReadOnly, probe)
+	}
+	var limitBytes, usedBytes int64
+	if dq != nil {
+		limitBytes = dq.Limit
+		usedBytes = dq.Usage
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"drive":             created,
+		"drive_limit_bytes": limitBytes,
+		"drive_used_bytes":  usedBytes,
+	})
+}
+
+// UpdateMasterDrive updates label, active write target, or read-only flag on a Master Drive.
+func (h *AdminHandler) UpdateMasterDrive(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(chi.URLParam(r, "id"))
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid master drive id")
+		return
+	}
+	var req struct {
+		Label         *string `json:"label"`
+		IsWriteTarget *bool   `json:"is_write_target"`
+		IsReadOnly    *bool   `json:"is_readonly"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := h.Store.UpdateMasterDrive(r.Context(), id, req.Label, req.IsWriteTarget, req.IsReadOnly); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "master drive not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to update master drive")
+		return
+	}
+	if h.Pool != nil {
+		if req.IsWriteTarget != nil && *req.IsWriteTarget {
+			h.Pool.SetWriteTarget(id)
+		}
+		if req.IsReadOnly != nil {
+			h.Pool.SetReadOnly(id, *req.IsReadOnly)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
+// DeleteMasterDrive removes an empty secondary Master Drive from the pool.
+func (h *AdminHandler) DeleteMasterDrive(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(chi.URLParam(r, "id"))
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid master drive id")
+		return
+	}
+	if err := h.Store.DeleteMasterDrive(r.Context(), id); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.Pool != nil {
+		h.Pool.Remove(id)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }

@@ -21,7 +21,64 @@ import (
 type FileHandler struct {
 	Store     db.Store
 	Drive     gdrive.DriveClient
+	Pool      *gdrive.MasterDrivePool
 	JWTSecret string
+}
+
+func (h *FileHandler) driveFor(masterDriveID int) gdrive.DriveClient {
+	if h.Pool != nil {
+		if c := h.Pool.DriveFor(masterDriveID); c != nil {
+			return c
+		}
+	}
+	return h.Drive
+}
+
+func (h *FileHandler) ensureUserRootOnDrive(r *http.Request, user *db.User, driveID int, masterRootID string, client gdrive.DriveClient) (string, error) {
+	if rootID, err := h.Store.GetUserDriveRoot(r.Context(), user.ID, driveID); err == nil && rootID != "" {
+		return rootID, nil
+	}
+	if driveID <= 1 && user.DriveRootFolderID != "" {
+		_ = h.Store.SaveUserDriveRoot(r.Context(), user.ID, 1, user.DriveRootFolderID)
+		return user.DriveRootFolderID, nil
+	}
+	if masterRootID == "" {
+		var err error
+		masterRootID, err = client.FindOrCreateRootFolder(r.Context(), "PrivateCloud_Users")
+		if err != nil {
+			return "", err
+		}
+	}
+	folderID, err := client.CreateFolder(r.Context(), "User_"+user.Email, masterRootID)
+	if err != nil {
+		return "", err
+	}
+	_ = h.Store.SaveUserDriveRoot(r.Context(), user.ID, driveID, folderID)
+	return folderID, nil
+}
+
+func (h *FileHandler) resolveWriteTarget(r *http.Request, user *db.User, parentFolderID *string) (int, string, gdrive.DriveClient, error) {
+	writeID, masterRootID, client := 1, "", h.Drive
+	if h.Pool != nil {
+		writeID, masterRootID, client = h.Pool.WriteDrive()
+		if client == nil {
+			client = h.Drive
+		}
+	}
+	if parentFolderID != nil && strings.TrimSpace(*parentFolderID) != "" {
+		parentRec, err := h.Store.GetFileByID(r.Context(), strings.TrimSpace(*parentFolderID), user.ID)
+		if err != nil || !parentRec.IsFolder {
+			return 0, "", nil, db.ErrNotFound
+		}
+		if parentRec.MasterDriveID == writeID || (parentRec.MasterDriveID == 0 && writeID == 1) {
+			return writeID, parentRec.DriveFileID, client, nil
+		}
+	}
+	rootID, err := h.ensureUserRootOnDrive(r, user, writeID, masterRootID, client)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	return writeID, rootID, client, nil
 }
 
 type createFolderRequest struct {
@@ -110,21 +167,21 @@ func (h *FileHandler) CreateFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parentDriveID, err := h.resolveParentDriveFolder(r, user, req.ParentFolderID)
+	writeID, parentDriveID, driveClient, err := h.resolveWriteTarget(r, user, req.ParentFolderID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "parent folder not found")
 		return
 	}
 
-	driveFolderID, err := h.Drive.CreateFolder(r.Context(), name, parentDriveID)
+	driveFolderID, err := driveClient.CreateFolder(r.Context(), name, parentDriveID)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "failed to create folder in drive")
 		return
 	}
 
-	rec, err := h.Store.CreateFolderRecord(r.Context(), uid, req.ParentFolderID, driveFolderID, name)
+	rec, err := h.Store.CreateFolderRecordOnDrive(r.Context(), uid, req.ParentFolderID, driveFolderID, name, writeID)
 	if err != nil {
-		_ = h.Drive.DeleteFile(r.Context(), driveFolderID)
+		_ = driveClient.DeleteFile(r.Context(), driveFolderID)
 		writeError(w, http.StatusInternalServerError, "failed to save folder metadata")
 		return
 	}
@@ -180,13 +237,13 @@ func (h *FileHandler) UploadInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parentDriveID, err := h.resolveParentDriveFolder(r, user, req.ParentFolderID)
+	_, parentDriveID, driveClient, err := h.resolveWriteTarget(r, user, req.ParentFolderID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "parent folder not found")
 		return
 	}
 
-	uploadURL, err := h.Drive.InitResumableUpload(
+	uploadURL, err := driveClient.InitResumableUpload(
 		r.Context(),
 		strings.TrimSpace(req.Name),
 		mimeType,
@@ -221,14 +278,14 @@ func (h *FileHandler) UploadComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	expectedDriveParent, err := h.resolveParentDriveFolder(r, user, req.ParentFolderID)
+	writeID, expectedDriveParent, driveClient, err := h.resolveWriteTarget(r, user, req.ParentFolderID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "parent folder not found")
 		return
 	}
 
 	// Verify authoritative size and parent folder directly from Google Drive.
-	meta, err := h.Drive.GetFileMetadata(r.Context(), strings.TrimSpace(req.DriveFileID))
+	meta, err := driveClient.GetFileMetadata(r.Context(), strings.TrimSpace(req.DriveFileID))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "failed to verify uploaded file on drive")
 		return
@@ -238,7 +295,7 @@ func (h *FileHandler) UploadComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user.StorageUsedBytes+meta.Size > user.StorageQuotaBytes {
-		_ = h.Drive.DeleteFile(r.Context(), meta.ID)
+		_ = driveClient.DeleteFile(r.Context(), meta.ID)
 		writeError(w, http.StatusRequestEntityTooLarge, "storage quota exceeded")
 		return
 	}
@@ -267,8 +324,10 @@ func (h *FileHandler) UploadComplete(w http.ResponseWriter, r *http.Request) {
 		FileHash:       hashPtr,
 		IsPhoto:        isPhoto,
 		TakenAt:        req.TakenAt,
+		MasterDriveID:  writeID,
 	})
 	if err != nil {
+		_ = driveClient.DeleteFile(r.Context(), meta.ID)
 		writeError(w, http.StatusInternalServerError, "failed to record file metadata")
 		return
 	}
@@ -291,7 +350,7 @@ func (h *FileHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.Drive.OpenDownloadStream(r.Context(), rec.DriveFileID, r.Header.Get("Range"))
+	resp, err := h.driveFor(rec.MasterDriveID).OpenDownloadStream(r.Context(), rec.DriveFileID, r.Header.Get("Range"))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "failed to open download stream")
 		return
@@ -345,9 +404,17 @@ func (h *FileHandler) MoveFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if oldDriveParent != newDriveParent {
-		if err := h.Drive.MoveFile(r.Context(), rec.DriveFileID, oldDriveParent, newDriveParent); err != nil {
-			writeError(w, http.StatusBadGateway, "failed to move file in drive")
-			return
+		sameDrive := true
+		if normalizedParent != nil {
+			if targetRec, tErr := h.Store.GetFileByID(r.Context(), *normalizedParent, uid); tErr == nil && targetRec.MasterDriveID != rec.MasterDriveID {
+				sameDrive = false
+			}
+		}
+		if sameDrive {
+			if err := h.driveFor(rec.MasterDriveID).MoveFile(r.Context(), rec.DriveFileID, oldDriveParent, newDriveParent); err != nil {
+				writeError(w, http.StatusBadGateway, "failed to move file in drive")
+				return
+			}
 		}
 	}
 
@@ -380,7 +447,7 @@ func (h *FileHandler) RenameFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Drive.RenameFile(r.Context(), rec.DriveFileID, newName); err != nil {
+	if err := h.driveFor(rec.MasterDriveID).RenameFile(r.Context(), rec.DriveFileID, newName); err != nil {
 		writeError(w, http.StatusBadGateway, "failed to rename file in drive")
 		return
 	}
@@ -448,10 +515,18 @@ func (h *FileHandler) CopyFile(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimSpace(*req.ParentFolderID)
 		normalizedParent = &p
 	}
+	recDriveClient := h.driveFor(rec.MasterDriveID)
 	targetDriveParent, err := h.resolveParentDriveFolder(r, user, normalizedParent)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "target folder not found")
 		return
+	}
+	if normalizedParent != nil {
+		if targetRec, tErr := h.Store.GetFileByID(r.Context(), *normalizedParent, uid); tErr == nil && targetRec.MasterDriveID != rec.MasterDriveID {
+			if rootOnRec, rErr := h.ensureUserRootOnDrive(r, user, rec.MasterDriveID, "", recDriveClient); rErr == nil {
+				targetDriveParent = rootOnRec
+			}
+		}
 	}
 
 	existing, err := h.Store.ListFiles(r.Context(), uid, normalizedParent)
@@ -461,7 +536,7 @@ func (h *FileHandler) CopyFile(w http.ResponseWriter, r *http.Request) {
 	}
 	uniqueName := makeCopyName(rec.Name, existing)
 
-	newDriveID, err := h.Drive.CopyFile(r.Context(), rec.DriveFileID, uniqueName, targetDriveParent)
+	newDriveID, err := recDriveClient.CopyFile(r.Context(), rec.DriveFileID, uniqueName, targetDriveParent)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "failed to copy file in drive")
 		return
@@ -476,9 +551,10 @@ func (h *FileHandler) CopyFile(w http.ResponseWriter, r *http.Request) {
 		SizeBytes:      rec.SizeBytes,
 		FileHash:       rec.FileHash,
 		IsPhoto:        rec.IsPhoto,
+		MasterDriveID:  rec.MasterDriveID,
 	})
 	if err != nil {
-		_ = h.Drive.DeleteFile(r.Context(), newDriveID)
+		_ = recDriveClient.DeleteFile(r.Context(), newDriveID)
 		writeError(w, http.StatusInternalServerError, "failed to record copied file")
 		return
 	}
@@ -527,6 +603,12 @@ func (h *FileHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rec, _ := h.Store.GetFileByID(r.Context(), fileID, uid)
+	masterDriveID := 1
+	if rec != nil && rec.MasterDriveID > 0 {
+		masterDriveID = rec.MasterDriveID
+	}
+
 	driveFileID, err := h.Store.DeleteFileAndDecrementUsage(r.Context(), fileID, uid)
 	if errors.Is(err, db.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "file not found")
@@ -537,7 +619,7 @@ func (h *FileHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Drive.DeleteFile(r.Context(), driveFileID); err != nil {
+	if err := h.driveFor(masterDriveID).DeleteFile(r.Context(), driveFileID); err != nil {
 		writeError(w, http.StatusBadGateway, "metadata removed, but drive deletion failed")
 		return
 	}
@@ -638,7 +720,7 @@ func (h *FileHandler) StreamMedia(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "file not found")
 		return
 	}
-	resp, err := h.Drive.OpenDownloadStream(r.Context(), rec.DriveFileID, r.Header.Get("Range"))
+	resp, err := h.driveFor(rec.MasterDriveID).OpenDownloadStream(r.Context(), rec.DriveFileID, r.Header.Get("Range"))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "failed to open media stream")
 		return
@@ -660,7 +742,7 @@ func (h *FileHandler) GetThumbnail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "file not found")
 		return
 	}
-	resp, err := h.Drive.OpenThumbnailStream(r.Context(), rec.DriveFileID)
+	resp, err := h.driveFor(rec.MasterDriveID).OpenThumbnailStream(r.Context(), rec.DriveFileID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "thumbnail not available")
 		return

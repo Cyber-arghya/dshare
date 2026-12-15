@@ -15,6 +15,7 @@ import (
 type SetupHandler struct {
 	Store     db.Store
 	Drive     gdrive.DriveClient
+	Pool      *gdrive.MasterDrivePool
 	JWTSecret string
 	JWTExpiry time.Duration
 }
@@ -167,6 +168,13 @@ func (h *SetupHandler) CompleteSetup(w http.ResponseWriter, r *http.Request) {
 		_ = h.Drive.DeleteFile(r.Context(), adminFolderID)
 		writeError(w, http.StatusInternalServerError, "failed to create admin user")
 		return
+	}
+	cid, _ := h.Store.GetSetting(r.Context(), "google_client_id")
+	csec, _ := h.Store.GetSetting(r.Context(), "google_client_secret")
+	rtok, _ := h.Store.GetSetting(r.Context(), "google_refresh_token")
+	_ = h.Store.EnsurePrimaryMasterDrive(r.Context(), cid, csec, rtok, masterFolderID, email)
+	if h.Pool != nil {
+		h.Pool.Register(1, masterFolderID, true, false, h.Drive)
 	}
 
 	token, err := security.IssueJWT(user.ID, user.Role, h.JWTSecret, h.JWTExpiry)

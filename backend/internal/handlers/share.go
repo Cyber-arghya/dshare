@@ -21,6 +21,16 @@ import (
 type ShareHandler struct {
 	Store db.Store
 	Drive gdrive.DriveClient
+	Pool  *gdrive.MasterDrivePool
+}
+
+func (h *ShareHandler) driveFor(masterDriveID int) gdrive.DriveClient {
+	if h.Pool != nil {
+		if c := h.Pool.DriveFor(masterDriveID); c != nil {
+			return c
+		}
+	}
+	return h.Drive
 }
 
 type createShareRequest struct {
@@ -173,7 +183,7 @@ func (h *ShareHandler) DownloadShareLink(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	resp, err := h.Drive.OpenDownloadStream(r.Context(), item.DriveFileID, r.Header.Get("Range"))
+	resp, err := h.driveFor(item.MasterDriveID).OpenDownloadStream(r.Context(), item.DriveFileID, r.Header.Get("Range"))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "failed to open download stream")
 		return
@@ -358,7 +368,7 @@ func (h *ShareHandler) DownloadAlbumFile(w http.ResponseWriter, r *http.Request)
 
 	for _, f := range album.Files {
 		if f.ID == fileID {
-			resp, err := h.Drive.OpenDownloadStream(r.Context(), f.DriveFileID, r.Header.Get("Range"))
+			resp, err := h.driveFor(f.MasterDriveID).OpenDownloadStream(r.Context(), f.DriveFileID, r.Header.Get("Range"))
 			if err != nil {
 				writeError(w, http.StatusBadGateway, "failed to stream file")
 				return
@@ -383,7 +393,7 @@ func (h *ShareHandler) ThumbnailAlbumFile(w http.ResponseWriter, r *http.Request
 
 	for _, f := range album.Files {
 		if f.ID == fileID {
-			resp, err := h.Drive.OpenThumbnailStream(r.Context(), f.DriveFileID)
+			resp, err := h.driveFor(f.MasterDriveID).OpenThumbnailStream(r.Context(), f.DriveFileID)
 			if err != nil || resp.StatusCode != http.StatusOK {
 				if resp != nil {
 					resp.Body.Close()
@@ -520,7 +530,7 @@ func (h *ShareHandler) DownloadAlbumZip(w http.ResponseWriter, r *http.Request) 
 
 	usedNames := make(map[string]int)
 	for _, f := range filesToZip {
-		resp, err := h.Drive.OpenDownloadStream(r.Context(), f.DriveFileID, "")
+		resp, err := h.driveFor(f.MasterDriveID).OpenDownloadStream(r.Context(), f.DriveFileID, "")
 		if err != nil {
 			continue
 		}

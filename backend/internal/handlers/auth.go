@@ -19,6 +19,7 @@ import (
 type AuthHandler struct {
 	Store               db.Store
 	Drive               gdrive.DriveClient
+	Pool                *gdrive.MasterDrivePool
 	MasterDriveFolderID string
 	JWTSecret           string
 	JWTExpiry           time.Duration
@@ -248,14 +249,25 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	masterID, err := h.resolveMasterFolderID(r.Context())
-	if err != nil || masterID == "" {
-		writeError(w, http.StatusPreconditionFailed, "google drive master folder is not configured")
-		return
+	writeID, writeMasterRoot, writeClient := 1, "", h.Drive
+	if h.Pool != nil {
+		writeID, writeMasterRoot, writeClient = h.Pool.WriteDrive()
+		if writeClient == nil {
+			writeClient = h.Drive
+		}
+	}
+	masterID := writeMasterRoot
+	if masterID == "" {
+		var err error
+		masterID, err = h.resolveMasterFolderID(r.Context())
+		if err != nil || masterID == "" {
+			writeError(w, http.StatusPreconditionFailed, "google drive master folder is not configured")
+			return
+		}
 	}
 
 	// Provision isolated folder in Google Drive before committing DB transaction.
-	folderID, err := h.Drive.CreateFolder(r.Context(), "User_"+email, masterID)
+	folderID, err := writeClient.CreateFolder(r.Context(), "User_"+email, masterID)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "failed to provision storage folder")
 		return
@@ -263,7 +275,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 
 	user, err := h.Store.RegisterWithInvite(r.Context(), email, hash, strings.TrimSpace(req.InviteCode), folderID)
 	if err != nil {
-		_ = h.Drive.DeleteFile(r.Context(), folderID)
+		_ = writeClient.DeleteFile(r.Context(), folderID)
 		switch {
 		case errors.Is(err, db.ErrInvalidInvite):
 			writeError(w, http.StatusForbidden, "invalid, expired, or already used invite code")
@@ -276,6 +288,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	_ = h.Store.SaveUserDriveRoot(r.Context(), user.ID, writeID, folderID)
 	_ = h.Store.NotifyAdmins(r.Context(), "user_joined", "New User Joined", user.Email+" registered via invite.", "view_user", user.ID)
 	h.Hub.Broadcast("user_joined")
 
