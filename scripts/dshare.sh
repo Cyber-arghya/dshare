@@ -56,7 +56,7 @@ run_action() {
       ;;
     rebuild)
       ensure_docker
-      cd "$REPO_ROOT" && docker compose up -d --build
+      cd "$REPO_ROOT" && docker build --network=host -t dshare-dshare . && docker compose up -d --no-build
       show_status
       ;;
     logs)
