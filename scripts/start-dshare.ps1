@@ -23,15 +23,6 @@ if (Test-Path $BackupScript) {
 Write-Host "=== Dshare is LIVE in 1 container at http://localhost:3000 & https://cloud.arghya.bond ===" -ForegroundColor Green
 
 if ($Watch) {
-    Write-Host "[Watchdog] Ensuring WSL2 Docker + dshare container stay up across sleep/wake..." -ForegroundColor Cyan
-    while ($true) {
-        Start-Sleep -Seconds 60
-        try {
-            $res = Invoke-WebRequest -UseBasicParsing -Uri "http://localhost:8080/health" -TimeoutSec 4
-            if ($res.StatusCode -lt 200 -or $res.StatusCode -ge 400) { throw "unhealthy" }
-        } catch {
-            Write-Host "[Watchdog $(Get-Date -Format 'HH:mm:ss')] Container unreachable -> ensuring Docker & dshare container are up..." -ForegroundColor Yellow
-            wsl -d Ubuntu-24.04 -u root -- sh -c "service docker start >/dev/null 2>&1; cd '$WslRepoRoot' && docker compose up -d" | Out-Null
-        }
-    }
+    Write-Host "[Watchdog] Holding WSL2 Docker alive & monitoring dshare container..." -ForegroundColor Cyan
+    wsl -d Ubuntu-24.04 -u root -- sh -c "service docker start >/dev/null 2>&1; cd '$WslRepoRoot' && docker compose up -d && exec tail -f /dev/null"
 }
