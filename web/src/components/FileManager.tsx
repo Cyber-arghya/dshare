@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   CheckSquare,
   ChevronLeft,
@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { API_BASE, apiFetch, FileItem, formatBytes, getToken } from "@/lib/api";
 import { useTransfers } from "@/components/TransferContext";
+import { clampFixedMenuPosition } from "@/lib/menuPos";
 import PCAutoBackupModal from "@/components/PCAutoBackupModal";
 
 export interface Crumb {
@@ -161,6 +162,7 @@ export function FileManager({
   const [renameValue, setRenameValue] = useState("");
   const [pcBackupOpen, setPcBackupOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const currentFolder = crumbs[crumbs.length - 1];
 
@@ -265,9 +267,17 @@ export function FileManager({
     };
   }, [menu]);
 
+  useLayoutEffect(() => {
+    if (!menu || !menuRef.current) return;
+    const { left, top } = clampFixedMenuPosition(menuRef.current, menu.x, menu.y);
+    if (left !== menu.x || top !== menu.y) {
+      setMenu((prev) => (prev ? { ...prev, x: left, y: top } : null));
+    }
+  }, [menu]);
+
   const openMenuAt = (item: FileItem, clientX: number, clientY: number) => {
     const menuWidth = 195;
-    const menuHeight = item.is_folder ? 185 : 225;
+    const menuHeight = item.is_folder ? 240 : 340;
     const x = Math.min(clientX, window.innerWidth - menuWidth - 12);
     const y = Math.min(clientY, window.innerHeight - menuHeight - 12);
     setMenu({ item, x: Math.max(8, x), y: Math.max(8, y) });
@@ -928,10 +938,11 @@ export function FileManager({
       {/* Right-Click / Three-Dot Context Menu */}
       {menu && (
         <div
+          ref={menuRef}
           role="menu"
           onClick={(e) => e.stopPropagation()}
           style={{ left: menu.x, top: menu.y }}
-          className="fixed z-50 w-48 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 p-1.5 shadow-2xl"
+          className="fixed z-50 max-h-[calc(100vh-16px)] w-48 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-1.5 shadow-2xl"
         >
           {menu.item.is_folder ? (
             <button

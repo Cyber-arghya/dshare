@@ -1,21 +1,27 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   CheckSquare,
   Copy,
+  Download,
+  Eye,
   Film,
   FolderSync,
   Image as ImageIcon,
+  MoreVertical,
+  Pencil,
   Play,
   RefreshCw,
   Share2,
   Square,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
 import { API_BASE, apiFetch, FileItem, getToken } from "@/lib/api";
+import { clampFixedMenuPosition } from "@/lib/menuPos";
 import PCAutoBackupModal from "@/components/PCAutoBackupModal";
 
 interface PhotosPanelProps {
@@ -29,12 +35,16 @@ function PhotoTile({
   selectionMode,
   onToggleSelect,
   onClick,
+  onContextMenu,
+  onThreeDot,
 }: {
   item: FileItem;
   selected: boolean;
   selectionMode: boolean;
   onToggleSelect: () => void;
   onClick: () => void;
+  onContextMenu: (e: React.MouseEvent) => void;
+  onThreeDot: (e: React.MouseEvent) => void;
 }) {
   const [src, setSrc] = useState<string | null>(null);
   const isVideo = item.mime_type.toLowerCase().startsWith("video/");
@@ -64,6 +74,7 @@ function PhotoTile({
 
   return (
     <div
+      onContextMenu={onContextMenu}
       className={`group relative aspect-square w-full overflow-hidden rounded-xl border bg-slate-950 transition-all ${
         selected
           ? "border-sky-400 ring-2 ring-sky-500/50"
@@ -118,10 +129,21 @@ function PhotoTile({
       </button>
 
       {isVideo && (
-        <span className="pointer-events-none absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
+        <span className="pointer-events-none absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
           <Play className="h-2.5 w-2.5 fill-white" /> Video
         </span>
       )}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onThreeDot(e);
+        }}
+        aria-label={`Actions for ${item.name}`}
+        className="absolute right-1.5 top-1.5 z-10 rounded-lg bg-black/55 p-1 text-white opacity-70 backdrop-blur-sm transition-opacity hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+      >
+        <MoreVertical className="h-4 w-4" />
+      </button>
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 to-transparent p-2 opacity-0 transition-opacity group-hover:opacity-100">
         <p className="truncate text-left text-[11px] font-medium text-white">{item.name}</p>
@@ -164,6 +186,35 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
   const [albumLoading, setAlbumLoading] = useState(false);
   const [albumCopied, setAlbumCopied] = useState(false);
   const [pcBackupOpen, setPcBackupOpen] = useState(false);
+  const [menu, setMenu] = useState<{ item: FileItem; x: number; y: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(null);
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
+
+  useLayoutEffect(() => {
+    if (!menu || !menuRef.current) return;
+    const { left, top } = clampFixedMenuPosition(menuRef.current, menu.x, menu.y);
+    if (left !== menu.x || top !== menu.y) {
+      setMenu((prev) => (prev ? { ...prev, x: left, y: top } : null));
+    }
+  }, [menu]);
+
+  const openMenuAt = (item: FileItem, clientX: number, clientY: number) => {
+    const pos = clampFixedMenuPosition(null, clientX, clientY);
+    setMenu({ item, x: pos.left, y: pos.top });
+  };
 
   const loadPhotos = useCallback(async () => {
     setError(null);
@@ -400,6 +451,11 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
                     selectionMode={selectedIds.size > 0}
                     onToggleSelect={() => toggleSelect(item.id)}
                     onClick={() => onPreview(item, filtered)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      openMenuAt(item, e.clientX, e.clientY);
+                    }}
+                    onThreeDot={(e) => openMenuAt(item, e.clientX, e.clientY)}
                   />
                 ))}
               </div>
@@ -537,6 +593,116 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
           onChanged?.();
         }}
       />
+
+      {menu && (
+        <div
+          ref={menuRef}
+          role="menu"
+          onClick={(e) => e.stopPropagation()}
+          style={{ left: menu.x, top: menu.y }}
+          className="fixed z-50 max-h-[calc(100vh-16px)] w-48 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-1.5 shadow-2xl"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
+              onPreview(target, filtered);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Eye className="h-4 w-4 text-sky-400" /> Preview
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
+              const t = encodeURIComponent(getToken() || "");
+              window.open(`${API_BASE}/files/${target.id}/stream?download=1&token=${t}`, "_blank");
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Download className="h-4 w-4 text-emerald-400" /> Download
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
+              toggleSelect(target.id);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <CheckSquare className="h-4 w-4 text-sky-400" />{" "}
+            {selectedIds.has(menu.item.id) ? "Deselect" : "Select"}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
+              void (async () => {
+                await apiFetch(`/files/${target.id}/star`, {
+                  method: "PATCH",
+                  body: JSON.stringify({ is_starred: !target.is_starred }),
+                });
+                await loadPhotos();
+                onChanged?.();
+              })();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Star
+              className={`h-4 w-4 text-amber-400 ${menu.item.is_starred ? "fill-amber-400" : ""}`}
+            />
+            {menu.item.is_starred ? "Remove Star" : "Add Star"}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
+              const next = window.prompt("Rename photo:", target.name);
+              if (next && next.trim() && next.trim() !== target.name) {
+                void (async () => {
+                  await apiFetch(`/files/${target.id}`, {
+                    method: "PATCH",
+                    body: JSON.stringify({ name: next.trim() }),
+                  });
+                  await loadPhotos();
+                  onChanged?.();
+                })();
+              }
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <Pencil className="h-4 w-4 text-slate-300" /> Rename
+          </button>
+          <div className="my-1 border-t border-slate-800" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
+              void (async () => {
+                await apiFetch(`/files/${target.id}`, { method: "DELETE" });
+                await loadPhotos();
+                onChanged?.();
+              })();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-400 hover:bg-rose-500/10"
+          >
+            <Trash2 className="h-4 w-4" /> Move to Bin
+          </button>
+        </div>
+      )}
     </section>
   );
 }
