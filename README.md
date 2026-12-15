@@ -20,7 +20,8 @@ For full architectural context, codebase map, engineering invariants, and user m
 - **Multi-Gmail Migration & Google Takeout Importer:**
   - **Takeout `.zip` Import:** Streams ZIP64 archives directly in browser, reads `.json` `photoTakenTime` into `taken_at` without uploading `.json` clutter, and deduplicates via SHA-256 hash check.
   - **Safe Drive Link, Secondary Gmail OAuth & Export:** Browse secondary Gmail Drives, download to PC, import to **5TB Vault**, **Direct Gmail -> Gmail Transfer**, **Export My Vault to Gmail**, or **Request My Data** (urgent request to 5TB Vault Owner for a direct Drive download link) with **Pause / Resume / Stop / Delete** job controls.
-- **Multi-User Admin/Moderator Console & Setup Wizard:** First-run browser Setup Wizard, **Smart Pre-Configured Invites** (Role, Valid Days / Lifetime Free, Gmail OAuth Slots, Storage Quota), role-based **Admin / Moderator** pools with real-time **Max GB** validation, **100-Slot Gmail OAuth Pool** with zero-downtime Project Rotation, **Offline Payment / Add Access Days**, global dark-mode **Confirm/Cancel** pop-ups on critical actions, Admin Notification Bell, self-service **Change Password**, and Login **Forgot Password?** reset requests.
+- **Multi-User Admin/Moderator Console & Setup Wizard:** First-run browser Setup Wizard, **Smart Pre-Configured Invites** (Role, Valid Days / Lifetime Free, Gmail OAuth Slots, Storage Quota), role-based **Admin / Moderator** pools with real-time **Max GB** validation, **100-Slot Gmail OAuth Pool** with zero-downtime Project Rotation, **Offline Payment / Add Access Days**, Data Export Request **Fulfill / Reject / Revoke / Delete**, global dark-mode **Confirm/Cancel** pop-ups on critical actions, Admin Notification Bell, self-service **Change Password**, and Login **Forgot Password?** reset requests.
+- **Flutter Android App (`mobile/`, `v1.0.9`):** Gallery-first mobile client with folder backup (Pause/Resume/Network recovery), **Full-Screen Gallery** (swipe, pinch-zoom, double-tap zoom), **Full Albums** (`+ New Album` photo picker, in-app album viewer, add/remove photos, rename, share, delete), Smart Share (`1` = file link, `2+` = album), Recycle Bin, **Wallet & UID Transfers**, and in-app GitHub Release auto-updates.
 - **Instant Expiry Auto-Suspend, Wallet, UID Transfers, Discount Coupons & Termux:API Auto-Verifier:** Unpaid accounts auto-suspend immediately on expiry (`suspended_unpaid` users can still access **Billing** to reactivate or **Request My Data** to retrieve their files). Features a mobile-first **Subscription | Add Balance | Transfer | History** hub, unique short **UID** (`DS-1001`, ...), instant **User-to-User Wallet Transfers**, clickable header **Wallet Pill**, **Discount Coupons** (`%` or fixed BDT), 3-way bKash verification (`TrxID` + `Sender Phone` + `Sent Amount`) via Android **Termux:API** (`scripts/termux-setup.sh`), screenshot proof uploads stored in Master Drive (`_Dshare_Payment_Proofs`), and an Admin **Finance & Monitoring** tab.
 
 ## Who Can Use Dshare & What You Need
@@ -92,9 +93,9 @@ Everything (**PostgreSQL 16 + Go API `:4321` + Next.js `:4320` + optional Cloudf
   npm install
   npm run dev
   ```
-- **Flutter Mobile App (`mobile/`):**
+- **Flutter Mobile App (`mobile/`, `v1.0.9`):**
   - Connects to `https://dshare-api.arghya.bond` (configurable on the Sign In screen).
-  - Download the latest release APK directly from GitHub: **Actions -> Build Android APK -> Artifacts -> `dshare-android-apk`**.
+  - Download the latest APK directly from [**GitHub Releases (`v1.0.9`)**](https://github.com/Cyber-arghya/dshare/releases/tag/v1.0.9) (or GitHub **Actions -> Build Android APK**).
   - Or build locally with Flutter 3.24+:
     ```bash
     cd mobile && flutter create --platforms=android . && flutter pub get && flutter build apk --release
