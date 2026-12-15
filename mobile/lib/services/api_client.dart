@@ -148,47 +148,125 @@ class ApiClient {
     return (res['albums'] as List<dynamic>?) ?? [];
   }
 
+  static String inferMimeType(String path) {
+    final ext = path.split('.').last.toLowerCase();
+    switch (ext) {
+      case 'jpg':
+      case 'jpeg':
+        return 'image/jpeg';
+      case 'png':
+        return 'image/png';
+      case 'webp':
+        return 'image/webp';
+      case 'gif':
+        return 'image/gif';
+      case 'heic':
+      case 'heif':
+        return 'image/heic';
+      case 'bmp':
+        return 'image/bmp';
+      case 'mp4':
+        return 'video/mp4';
+      case 'mov':
+        return 'video/quicktime';
+      case 'mkv':
+        return 'video/x-matroska';
+      case 'webm':
+        return 'video/webm';
+      case 'pdf':
+        return 'application/pdf';
+      default:
+        return 'application/octet-stream';
+    }
+  }
+
   Future<void> uploadFile(
     File file, {
     String? parentFolderId,
-    String mimeType = 'application/octet-stream',
+    String? mimeType,
   }) async {
     final bytes = await file.readAsBytes();
-    final hash = sha256.convert(bytes).toString();
+    if (bytes.isEmpty) {
+      throw Exception('Cannot upload empty file');
+    }
+    final resolvedMime = (mimeType != null && mimeType.isNotEmpty)
+        ? mimeType
+        : inferMimeType(file.path);
+    final sampleLen = bytes.length < 1024 * 1024 ? bytes.length : 1024 * 1024;
+    final hash = sha256.convert(bytes.sublist(0, sampleLen)).toString();
     final name = file.uri.pathSegments.isNotEmpty
         ? file.uri.pathSegments.last
         : 'upload.bin';
 
+    // Deduplicate before uploading if already stored
+    try {
+      final checkRes = await getJson('/files/check-hash/$hash');
+      if (checkRes['exists'] == true) {
+        return;
+      }
+    } catch (_) {
+      // Continue with upload if check-hash is unavailable
+    }
+
     final initRes = await postJson('/files/upload-init', {
       'name': name,
-      'mime_type': mimeType,
+      'mime_type': resolvedMime,
       'size_bytes': bytes.length,
       'file_hash': hash,
       if (parentFolderId != null) 'parent_folder_id': parentFolderId,
     });
 
-    if (initRes['deduplicated'] == true) {
-      return;
+    final uploadUrl = initRes['upload_url']?.toString() ?? '';
+    if (uploadUrl.isEmpty) {
+      throw Exception('Missing upload_url from server');
     }
 
-    final uploadUrl = initRes['upload_url'] as String;
-    final putRes = await http.put(
-      Uri.parse(uploadUrl),
-      headers: {'Content-Type': mimeType},
-      body: bytes,
-    );
-    if (putRes.statusCode >= 400) {
-      throw Exception('Drive upload failed (${putRes.statusCode})');
+    const chunkSize = 4 * 1024 * 1024; // 4 MB (256 KB aligned for Drive)
+    var offset = 0;
+    String? driveFileId;
+
+    while (offset < bytes.length && driveFileId == null) {
+      final end = (offset + chunkSize) < bytes.length
+          ? (offset + chunkSize)
+          : bytes.length;
+      final chunk = bytes.sublist(offset, end);
+
+      final putRes = await http.put(
+        Uri.parse(uploadUrl),
+        headers: {
+          'Content-Type': resolvedMime,
+          'Content-Range': 'bytes $offset-${end - 1}/${bytes.length}',
+        },
+        body: chunk,
+      );
+
+      if (putRes.statusCode == 308) {
+        offset = end;
+        continue;
+      }
+      if (putRes.statusCode == 200 || putRes.statusCode == 201) {
+        final driveJson = jsonDecode(putRes.body) as Map<String, dynamic>;
+        driveFileId = driveJson['id']?.toString();
+        break;
+      }
+      throw Exception('Drive upload failed (${putRes.statusCode}): ${putRes.body}');
     }
-    final driveJson = jsonDecode(putRes.body) as Map<String, dynamic>;
-    final driveFileId = driveJson['id'] as String;
+
+    if (driveFileId == null || driveFileId.isEmpty) {
+      throw Exception('Missing Drive file ID after upload');
+    }
+
+    final stat = await file.stat();
+    final isPhoto =
+        resolvedMime.startsWith('image/') || resolvedMime.startsWith('video/');
 
     await postJson('/files/upload-complete', {
       'name': name,
-      'mime_type': mimeType,
-      'size_bytes': bytes.length,
+      'mime_type': resolvedMime,
       'file_hash': hash,
       'drive_file_id': driveFileId,
+      'is_photo': isPhoto,
+      'taken_at': stat.modified.toUtc().toIso8601String(),
       if (parentFolderId != null) 'parent_folder_id': parentFolderId,
     });
   }

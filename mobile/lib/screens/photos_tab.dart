@@ -1,10 +1,12 @@
 import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:gal/gal.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import '../services/api_client.dart';
+import '../services/folder_backup_service.dart';
 
 class PhotosTab extends StatefulWidget {
   final ApiClient api;
@@ -21,15 +23,28 @@ class PhotosTab extends StatefulWidget {
 }
 
 class _PhotosTabState extends State<PhotosTab> {
+  final _backupService = FolderBackupService();
   List<dynamic> _photos = [];
+  List<String> _selectedFolders = [];
+  bool _autoBackupEnabled = false;
   bool _loading = true;
   bool _backingUp = false;
+  bool _isErrorMsg = false;
   String? _statusMsg;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _initAndLoad();
+  }
+
+  Future<void> _initAndLoad() async {
+    _selectedFolders = await _backupService.getSelectedFolders();
+    _autoBackupEnabled = await _backupService.isAutoBackupEnabled();
+    await _load();
+    if (_autoBackupEnabled && _selectedFolders.isNotEmpty && mounted) {
+      await _syncSelectedFolders(silentIfEmpty: true);
+    }
   }
 
   Future<void> _load() async {
@@ -50,26 +65,184 @@ class _PhotosTabState extends State<PhotosTab> {
     if (picked.isEmpty) return;
     setState(() {
       _backingUp = true;
-      _statusMsg = 'Backing up ${picked.length} photo(s)...';
+      _isErrorMsg = false;
+      _statusMsg = 'Uploading ${picked.length} photo(s)...';
     });
     var okCount = 0;
+    String? lastError;
     for (final xfile in picked) {
       try {
         await widget.api.uploadFile(
           File(xfile.path),
-          mimeType: 'image/jpeg',
+          mimeType: ApiClient.inferMimeType(xfile.path),
         );
         okCount++;
-      } catch (_) {}
+      } catch (e) {
+        lastError = e.toString().replaceFirst('Exception: ', '');
+      }
     }
     widget.onProfileChanged();
     await _load();
     if (mounted) {
       setState(() {
         _backingUp = false;
-        _statusMsg = 'Backed up $okCount/${picked.length} photo(s) to Vault.';
+        _isErrorMsg = okCount < picked.length && lastError != null;
+        _statusMsg = lastError != null && okCount < picked.length
+            ? 'Backed up $okCount/${picked.length}. Error: $lastError'
+            : 'Backed up $okCount/${picked.length} photo(s) to Vault.';
       });
     }
+  }
+
+  Future<void> _syncSelectedFolders({bool silentIfEmpty = false}) async {
+    if (_backingUp) return;
+    if (_selectedFolders.isEmpty) {
+      if (!silentIfEmpty && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Select at least 1 folder first.')),
+        );
+      }
+      return;
+    }
+    setState(() {
+      _backingUp = true;
+      _isErrorMsg = false;
+      _statusMsg = 'Scanning ${_selectedFolders.length} folder(s)...';
+    });
+
+    try {
+      final res = await _backupService.syncSelectedFolders(
+        widget.api,
+        onProgress: (p) {
+          if (mounted && p.currentFile.isNotEmpty) {
+            setState(() {
+              _statusMsg =
+                  'Auto-backup: ${p.done + p.skipped}/${p.total} (${p.currentFile})';
+            });
+          }
+        },
+      );
+      widget.onProfileChanged();
+      await _load();
+      if (mounted) {
+        setState(() {
+          _backingUp = false;
+          _isErrorMsg = res.failed > 0 && res.done == 0;
+          if (res.done == 0 && res.failed == 0 && silentIfEmpty) {
+            _statusMsg = null;
+          } else {
+            _statusMsg =
+                'Folder sync: ${res.done} uploaded, ${res.skipped} already backed up'
+                '${res.failed > 0 ? ', ${res.failed} failed' : ''}.';
+          }
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _backingUp = false;
+          _isErrorMsg = true;
+          _statusMsg =
+              'Folder sync failed: ${e.toString().replaceFirst('Exception: ', '')}';
+        });
+      }
+    }
+  }
+
+  Future<void> _openFolderSettings() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0F172A),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Auto-Backup Folders',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Selected folders automatically upload new photos & videos when Photos opens or when you tap Sync Now.',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: FolderBackupService.commonAndroidFolders.map((path) {
+                    final label = path.split('/').last;
+                    final selected = _selectedFolders.contains(path);
+                    return FilterChip(
+                      label: Text(label, style: const TextStyle(fontSize: 12)),
+                      selected: selected,
+                      onSelected: (val) async {
+                        setModalState(() {
+                          if (val) {
+                            _selectedFolders.add(path);
+                          } else {
+                            _selectedFolders.remove(path);
+                          }
+                        });
+                        await _backupService.setSelectedFolders(_selectedFolders);
+                        if (mounted) setState(() {});
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final pickedDir = await FilePicker.platform.getDirectoryPath();
+                    if (pickedDir == null || pickedDir.isEmpty) return;
+                    if (!_selectedFolders.contains(pickedDir)) {
+                      setModalState(() => _selectedFolders.add(pickedDir));
+                      await _backupService.setSelectedFolders(_selectedFolders);
+                      if (mounted) setState(() {});
+                    }
+                  },
+                  icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                  label: const Text('Pick Custom Folder'),
+                ),
+                if (_selectedFolders.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  ..._selectedFolders.map(
+                    (f) => ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.folder, color: Color(0xFF38BDF8), size: 18),
+                      title: Text(f, style: const TextStyle(fontSize: 12)),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.close, size: 16),
+                        onPressed: () async {
+                          setModalState(() => _selectedFolders.remove(f));
+                          await _backupService.setSelectedFolders(_selectedFolders);
+                          if (mounted) setState(() {});
+                        },
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _syncSelectedFolders();
+                  },
+                  icon: const Icon(Icons.cloud_sync),
+                  label: const Text('Sync Selected Folders Now'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _saveToGallery(Map<String, dynamic> item) async {
@@ -114,10 +287,49 @@ class _PhotosTabState extends State<PhotosTab> {
       ),
       body: Column(
         children: [
+          Container(
+            color: const Color(0xFF0F172A),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Row(
+              children: [
+                const Icon(Icons.folder_copy_outlined, size: 16, color: Color(0xFF38BDF8)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _selectedFolders.isEmpty
+                        ? 'Auto-backup: no folders selected'
+                        : 'Auto-backup: ${_selectedFolders.length} folder(s)',
+                    style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                Switch(
+                  value: _autoBackupEnabled,
+                  onChanged: (v) async {
+                    setState(() => _autoBackupEnabled = v);
+                    await _backupService.setAutoBackupEnabled(v);
+                    if (v && _selectedFolders.isNotEmpty) {
+                      _syncSelectedFolders();
+                    }
+                  },
+                ),
+                IconButton(
+                  tooltip: 'Manage Backup Folders',
+                  icon: const Icon(Icons.settings_outlined, size: 18),
+                  onPressed: _openFolderSettings,
+                ),
+                IconButton(
+                  tooltip: 'Sync Folders Now',
+                  icon: const Icon(Icons.sync, size: 18),
+                  onPressed: _backingUp ? null : () => _syncSelectedFolders(),
+                ),
+              ],
+            ),
+          ),
           if (_statusMsg != null)
             Container(
               width: double.infinity,
-              color: const Color(0xFF064E3B),
+              color: _isErrorMsg ? const Color(0xFF7F1D1D) : const Color(0xFF064E3B),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Text(_statusMsg!, style: const TextStyle(fontSize: 12, color: Colors.white)),
             ),

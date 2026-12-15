@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/api_client.dart';
+import '../services/update_service.dart';
 import 'photos_tab.dart';
 import 'vault_tab.dart';
 import 'wallet_tab.dart';
@@ -30,6 +31,15 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     _loadAlbums();
+    _checkUpdatesSilently();
+  }
+
+  Future<void> _checkUpdatesSilently() async {
+    try {
+      final info = await UpdateService().checkForUpdate();
+      if (info == null || !mounted) return;
+      await showAppUpdateDialog(context, info);
+    } catch (_) {}
   }
 
   Future<void> _loadAlbums() async {
@@ -126,4 +136,79 @@ class _HomeShellState extends State<HomeShell> {
             ),
     );
   }
+}
+
+Future<void> showAppUpdateDialog(
+  BuildContext context,
+  AppUpdateInfo info,
+) async {
+  double? progress;
+  String? err;
+  var downloading = false;
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDlg) => AlertDialog(
+        backgroundColor: const Color(0xFF0F172A),
+        title: Text('Update Available (v${info.latestVersion})'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Installed: v${info.currentVersion}\nNew: v${info.latestVersion}',
+              style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+            ),
+            const SizedBox(height: 10),
+            Text(info.releaseNotes, maxLines: 5, overflow: TextOverflow.ellipsis),
+            if (downloading) ...[
+              const SizedBox(height: 12),
+              LinearProgressIndicator(value: progress),
+              const SizedBox(height: 4),
+              Text(
+                progress == null
+                    ? 'Downloading APK...'
+                    : 'Downloading ${(progress! * 100).toStringAsFixed(0)}%',
+                style: const TextStyle(fontSize: 11),
+              ),
+            ],
+            if (err != null) ...[
+              const SizedBox(height: 8),
+              Text(err!, style: const TextStyle(color: Color(0xFFFDA4AF), fontSize: 12)),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: downloading ? null : () => Navigator.pop(ctx),
+            child: const Text('Later'),
+          ),
+          FilledButton(
+            onPressed: downloading
+                ? null
+                : () async {
+                    setDlg(() {
+                      downloading = true;
+                      err = null;
+                    });
+                    try {
+                      await UpdateService().downloadAndInstallApk(
+                        info.apkUrl,
+                        onProgress: (p) => setDlg(() => progress = p),
+                      );
+                      if (ctx.mounted) Navigator.pop(ctx);
+                    } catch (e) {
+                      setDlg(() {
+                        downloading = false;
+                        err = e.toString().replaceFirst('Exception: ', '');
+                      });
+                    }
+                  },
+            child: const Text('Download & Install'),
+          ),
+        ],
+      ),
+    ),
+  );
 }

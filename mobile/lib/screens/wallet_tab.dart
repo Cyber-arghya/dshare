@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/api_client.dart';
+import '../services/update_service.dart';
+import 'home_shell.dart';
 
 class WalletTab extends StatefulWidget {
   final ApiClient api;
@@ -25,6 +27,8 @@ class _WalletTabState extends State<WalletTab> {
   final _noteCtrl = TextEditingController();
   bool _sending = false;
   bool _requestingData = false;
+  bool _checkingUpdate = false;
+  String _appVersion = '...';
   Map<String, dynamic>? _exportReq;
   String? _msg;
   String? _err;
@@ -33,6 +37,14 @@ class _WalletTabState extends State<WalletTab> {
   void initState() {
     super.initState();
     _loadExport();
+    _loadVersion();
+  }
+
+  Future<void> _loadVersion() async {
+    try {
+      final v = await UpdateService().getCurrentVersion();
+      if (mounted) setState(() => _appVersion = v);
+    } catch (_) {}
   }
 
   @override
@@ -226,6 +238,42 @@ class _WalletTabState extends State<WalletTab> {
                   ],
                 ),
               ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          color: const Color(0xFF0F172A),
+          child: ListTile(
+            leading: const Icon(Icons.system_update, color: Color(0xFF38BDF8)),
+            title: const Text('App Updates'),
+            subtitle: Text('Installed: v$_appVersion', style: const TextStyle(fontSize: 12)),
+            trailing: OutlinedButton(
+              onPressed: _checkingUpdate
+                  ? null
+                  : () async {
+                      setState(() => _checkingUpdate = true);
+                      try {
+                        final info = await UpdateService().checkForUpdate();
+                        if (!context.mounted) return;
+                        if (info == null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('You are on the latest version (v$_appVersion).')),
+                          );
+                        } else {
+                          await showAppUpdateDialog(context, info);
+                        }
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Update check failed: $e')),
+                          );
+                        }
+                      } finally {
+                        if (mounted) setState(() => _checkingUpdate = false);
+                      }
+                    },
+              child: Text(_checkingUpdate ? 'Checking...' : 'Check Now'),
             ),
           ),
         ),
