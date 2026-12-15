@@ -3,11 +3,13 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { File as FileIcon, Folder, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { apiFetch, FileItem, formatBytes } from "@/lib/api";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 export function BinPanel({ onChanged }: { onChanged: () => void }) {
   const [items, setItems] = useState<FileItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null);
 
   const loadTrash = useCallback(async () => {
     setError(null);
@@ -31,18 +33,30 @@ export function BinPanel({ onChanged }: { onChanged: () => void }) {
     onChanged();
   };
 
-  const handlePermanentDelete = async (item: FileItem) => {
-    if (!confirm(`Permanently delete "${item.name}"? This cannot be undone.`)) return;
-    await apiFetch(`/files/${item.id}?permanent=true`, { method: "DELETE" });
-    await loadTrash();
-    onChanged();
+  const handlePermanentDelete = (item: FileItem) => {
+    setConfirmState({
+      title: "Delete Forever?",
+      message: `Permanently delete "${item.name}"? This cannot be undone.`,
+      onConfirm: async () => {
+        setConfirmState(null);
+        await apiFetch(`/files/${item.id}?permanent=true`, { method: "DELETE" });
+        await loadTrash();
+        onChanged();
+      },
+    });
   };
 
-  const handleEmptyBin = async () => {
-    if (!confirm("Permanently delete ALL items in the Bin? This cannot be undone.")) return;
-    await apiFetch("/files/trash", { method: "DELETE" });
-    await loadTrash();
-    onChanged();
+  const handleEmptyBin = () => {
+    setConfirmState({
+      title: "Empty Recycle Bin?",
+      message: "Permanently delete ALL items in the Bin? This cannot be undone.",
+      onConfirm: async () => {
+        setConfirmState(null);
+        await apiFetch("/files/trash", { method: "DELETE" });
+        await loadTrash();
+        onChanged();
+      },
+    });
   };
 
   if (loading) {
@@ -140,6 +154,15 @@ export function BinPanel({ onChanged }: { onChanged: () => void }) {
           ))}
         </ul>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ""}
+        message={confirmState?.message || ""}
+        confirmLabel="Delete Permanently"
+        variant="danger"
+        onConfirm={() => confirmState?.onConfirm()}
+        onCancel={() => setConfirmState(null)}
+      />
     </section>
   );
 }

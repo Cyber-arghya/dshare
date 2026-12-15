@@ -33,6 +33,7 @@ import { Crumb, FileManager } from "@/components/FileManager";
 import { MigrationPanel } from "@/components/MigrationPanel";
 import { MySharesPanel } from "@/components/MySharesPanel";
 import { NotificationBell } from "@/components/NotificationBell";
+import { RequestMyDataCard } from "@/components/RequestMyDataCard";
 import { PhotosPanel } from "@/components/PhotosPanel";
 import { PreviewDialog } from "@/components/PreviewDialog";
 import { SetupWizard } from "@/components/SetupWizard";
@@ -673,6 +674,9 @@ export default function HomePage() {
           >
             <CreditCard className="h-4 w-4" /> Add Balance &amp; Reactivate
           </button>
+          <div className="mt-5">
+            <RequestMyDataCard />
+          </div>
         </section>
       ) : activeTab === "payments" && user.role !== "admin" ? (
         <BillingPanel

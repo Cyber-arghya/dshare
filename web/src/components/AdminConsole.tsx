@@ -22,6 +22,7 @@ import { API_BASE, apiFetch, ensureApiBase, formatBytes, getToken, User } from "
 import { AdminCouponsPanel } from "@/components/AdminCouponsPanel";
 import { AdminOAuthAppsPanel } from "@/components/AdminOAuthAppsPanel";
 import { AdminExportRequestsPanel } from "@/components/AdminExportRequestsPanel";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { AdminFinancePanel } from "@/components/AdminFinancePanel";
 
 interface BillingPlan {
@@ -126,6 +127,16 @@ export function AdminConsole({
   const [modalNextPayment, setModalNextPayment] = useState("");
   const [modalBillingStatus, setModalBillingStatus] = useState("free");
   const [modalMaxGmails, setModalMaxGmails] = useState("0");
+  const [offlineDays, setOfflineDays] = useState("30");
+  const [offlineAmount, setOfflineAmount] = useState("");
+  const [offlineRef, setOfflineRef] = useState("");
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    variant?: "danger" | "primary";
+    onConfirm: () => void;
+  } | null>(null);
   const [savingModal, setSavingModal] = useState(false);
   const [modalPayments, setModalPayments] = useState<PaymentRecord[]>([]);
   const [modalTab, setModalTab] = useState<"settings" | "payments">("settings");
@@ -259,32 +270,49 @@ export function AdminConsole({
     }
   };
 
-  const handleApprovePending = async (p: PendingPaymentRecord) => {
-    setBusyPaymentId(p.id);
-    setError(null);
-    try {
-      await apiFetch(`/admin/payments/${p.id}/approve`, { method: "POST" });
-      setNotice(`Approved payment ${p.trx_id} for ${p.user_email} (+${p.days_added} days).`);
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusyPaymentId(null);
-    }
+  const handleApprovePending = (p: PendingPaymentRecord) => {
+    setConfirmState({
+      title: "Approve Payment?",
+      message: `Approve bKash payment ${p.trx_id} for ${p.user_email} (+${p.days_added} days)?`,
+      confirmLabel: "Approve",
+      onConfirm: async () => {
+        setConfirmState(null);
+        setBusyPaymentId(p.id);
+        setError(null);
+        try {
+          await apiFetch(`/admin/payments/${p.id}/approve`, { method: "POST" });
+          setNotice(`Approved payment ${p.trx_id} for ${p.user_email} (+${p.days_added} days).`);
+          await loadAll();
+        } catch (err) {
+          setError((err as Error).message);
+        } finally {
+          setBusyPaymentId(null);
+        }
+      },
+    });
   };
 
-  const handleRejectPending = async (p: PendingPaymentRecord) => {
-    setBusyPaymentId(p.id);
-    setError(null);
-    try {
-      await apiFetch(`/admin/payments/${p.id}/reject`, { method: "POST" });
-      setNotice(`Rejected payment ${p.trx_id}.`);
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusyPaymentId(null);
-    }
+  const handleRejectPending = (p: PendingPaymentRecord) => {
+    setConfirmState({
+      title: "Reject Payment?",
+      message: `Reject payment submission ${p.trx_id} from ${p.user_email}?`,
+      confirmLabel: "Reject",
+      variant: "danger",
+      onConfirm: async () => {
+        setConfirmState(null);
+        setBusyPaymentId(p.id);
+        setError(null);
+        try {
+          await apiFetch(`/admin/payments/${p.id}/reject`, { method: "POST" });
+          setNotice(`Rejected payment ${p.trx_id}.`);
+          await loadAll();
+        } catch (err) {
+          setError((err as Error).message);
+        } finally {
+          setBusyPaymentId(null);
+        }
+      },
+    });
   };
 
   const handleViewProof = async (paymentId: string) => {
@@ -310,8 +338,7 @@ export function AdminConsole({
     setTimeout(() => setCopiedCode(null), 1500);
   };
 
-  const handleSaveModal = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeSaveModal = async () => {
     if (!managedUser || !isAdmin) return;
     setSavingModal(true);
     setError(null);
@@ -342,6 +369,20 @@ export function AdminConsole({
     } finally {
       setSavingModal(false);
     }
+  };
+
+  const handleSaveModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!managedUser || !isAdmin) return;
+    setConfirmState({
+      title: "Save Account Changes?",
+      message: `Apply quota, billing, and account updates for ${managedUser.email}?`,
+      confirmLabel: "Save Changes",
+      onConfirm: () => {
+        setConfirmState(null);
+        void executeSaveModal();
+      },
+    });
   };
 
   const handleMarkPaid = async (
@@ -391,43 +432,74 @@ export function AdminConsole({
     }
   };
 
-  const handleToggleOAuthMigrate = async (user: AdminUser) => {
-    setError(null);
-    try {
-      await apiFetch(`/admin/users/${user.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ can_oauth_migrate: !user.can_oauth_migrate }),
-      });
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+  const handleToggleOAuthMigrate = (user: AdminUser) => {
+    const next = !user.can_oauth_migrate;
+    setConfirmState({
+      title: next ? "Enable Gmail OAuth?" : "Disable Gmail OAuth?",
+      message: next
+        ? `Enable Gmail OAuth migration for ${user.email} (allocates 1 default Gmail slot)?`
+        : `Disable Gmail OAuth migration for ${user.email} and release their allocated slots?`,
+      confirmLabel: next ? "Enable" : "Disable",
+      variant: next ? "primary" : "danger",
+      onConfirm: async () => {
+        setConfirmState(null);
+        setError(null);
+        try {
+          await apiFetch(`/admin/users/${user.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ can_oauth_migrate: next }),
+          });
+          await loadAll();
+        } catch (err) {
+          setError((err as Error).message);
+        }
+      },
+    });
   };
 
-  const handleRoleChange = async (userId: string, role: string) => {
-    setError(null);
-    try {
-      await apiFetch(`/admin/users/${userId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ role }),
-      });
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+  const handleRoleChange = (userId: string, role: string) => {
+    setConfirmState({
+      title: "Change User Role?",
+      message: `Change this account's role to "${role.toUpperCase()}"?`,
+      confirmLabel: "Change Role",
+      onConfirm: async () => {
+        setConfirmState(null);
+        setError(null);
+        try {
+          await apiFetch(`/admin/users/${userId}`, {
+            method: "PATCH",
+            body: JSON.stringify({ role }),
+          });
+          await loadAll();
+        } catch (err) {
+          setError((err as Error).message);
+        }
+      },
+    });
   };
 
-  const handleToggleActive = async (user: AdminUser) => {
-    setError(null);
-    try {
-      await apiFetch(`/admin/users/${user.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ is_active: !user.is_active }),
-      });
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+  const handleToggleActive = (user: AdminUser) => {
+    setConfirmState({
+      title: user.is_active ? "Suspend Account?" : "Activate Account?",
+      message: user.is_active
+        ? `Suspend ${user.email}? They will immediately lose vault access.`
+        : `Reactivate ${user.email}'s account?`,
+      confirmLabel: user.is_active ? "Suspend" : "Activate",
+      variant: user.is_active ? "danger" : "primary",
+      onConfirm: async () => {
+        setConfirmState(null);
+        setError(null);
+        try {
+          await apiFetch(`/admin/users/${user.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ is_active: !user.is_active }),
+          });
+          await loadAll();
+        } catch (err) {
+          setError((err as Error).message);
+        }
+      },
+    });
   };
 
   const handleCreateResetLink = async (user: AdminUser) => {
@@ -448,15 +520,23 @@ export function AdminConsole({
     }
   };
 
-  const handleDeleteUser = async (user: AdminUser) => {
-    if (!confirm(`Permanently delete ${user.email} and their Drive folder?`)) return;
-    try {
-      await apiFetch(`/admin/users/${user.id}`, { method: "DELETE" });
-      setManagedUser(null);
-      await loadAll();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+  const handleDeleteUser = (user: AdminUser) => {
+    setConfirmState({
+      title: "Delete User Permanently?",
+      message: `Permanently delete ${user.email} and their Google Drive folder? This cannot be undone.`,
+      confirmLabel: "Delete Permanently",
+      variant: "danger",
+      onConfirm: async () => {
+        setConfirmState(null);
+        try {
+          await apiFetch(`/admin/users/${user.id}`, { method: "DELETE" });
+          setManagedUser(null);
+          await loadAll();
+        } catch (err) {
+          setError((err as Error).message);
+        }
+      },
+    });
   };
 
   const filteredUsers = users.filter((u) => {
@@ -1436,6 +1516,61 @@ export function AdminConsole({
                 </p>
               </div>
 
+              {isAdmin && managedUser.role !== "admin" && (
+                <div className="space-y-2 rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3">
+                  <label className="block font-medium text-emerald-300">
+                    Offline Payment / Add Access Days
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      value={offlineDays}
+                      onChange={(e) => setOfflineDays(e.target.value)}
+                      placeholder="Days (30)"
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={offlineAmount}
+                      onChange={(e) => setOfflineAmount(e.target.value)}
+                      placeholder="Amount BDT"
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                    />
+                    <input
+                      type="text"
+                      value={offlineRef}
+                      onChange={(e) => setOfflineRef(e.target.value)}
+                      placeholder="Cash / Note"
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const d = Math.max(1, Number.parseInt(offlineDays, 10) || 30);
+                      const amt = Math.max(0, Number.parseInt(offlineAmount, 10) || 0);
+                      setConfirmState({
+                        title: "Add Offline Access Days?",
+                        message: `Add +${d} days (৳${amt} BDT${offlineRef.trim() ? `, Ref: ${offlineRef.trim()}` : ""}) to ${managedUser.email} and activate their account?`,
+                        confirmLabel: `Add +${d} Days`,
+                        onConfirm: () => {
+                          setConfirmState(null);
+                          void handleMarkPaid(managedUser, d, amt, offlineRef.trim() || "OFFLINE-CASH").then(() => {
+                            setOfflineAmount("");
+                            setOfflineRef("");
+                          });
+                        },
+                      });
+                    }}
+                    className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
+                  >
+                    + Add Access Days
+                  </button>
+                </div>
+              )}
+
               <div>
                 <label className="block font-medium text-slate-300">Admin Notes</label>
                 <textarea
@@ -1605,6 +1740,16 @@ export function AdminConsole({
         </div>
         );
       })()}
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ""}
+        message={confirmState?.message || ""}
+        confirmLabel={confirmState?.confirmLabel}
+        variant={confirmState?.variant}
+        onConfirm={() => confirmState?.onConfirm()}
+        onCancel={() => setConfirmState(null)}
+      />
     </div>
   );
 }

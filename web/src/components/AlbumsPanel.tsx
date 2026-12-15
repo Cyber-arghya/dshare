@@ -20,7 +20,9 @@ import {
 } from "lucide-react";
 import { API_BASE, apiFetch, FileItem, formatBytes, getToken } from "@/lib/api";
 
-export interface AlbumSummary {
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+
+interface AlbumSummary {
   id: string;
   title: string;
   short_token: string;
@@ -130,13 +132,20 @@ export function AlbumsPanel({
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const handleDeleteAlbum = async (album: AlbumSummary) => {
-    if (!confirm(`Delete album "${album.title}"? (Your photos will stay safe in Photos/Vault)`)) {
-      return;
-    }
-    await apiFetch(`/share/album/${album.id}`, { method: "DELETE" });
-    if (openAlbum?.id === album.id) setOpenAlbum(null);
-    await loadData();
+  const [confirmState, setConfirmState] = useState<{ title: string; message: string; confirmLabel?: string; onConfirm: () => void } | null>(null);
+
+  const handleDeleteAlbum = (album: AlbumSummary) => {
+    setConfirmState({
+      title: "Delete Album?",
+      message: `Delete album "${album.title}"? (Your photos will stay safe in Photos/Vault)`,
+      confirmLabel: "Delete Album",
+      onConfirm: async () => {
+        setConfirmState(null);
+        await apiFetch(`/share/album/${album.id}`, { method: "DELETE" });
+        if (openAlbum?.id === album.id) setOpenAlbum(null);
+        await loadData();
+      },
+    });
   };
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
@@ -153,25 +162,26 @@ export function AlbumsPanel({
     await loadData();
   };
 
-  const handleRemoveSelectedFromAlbum = async () => {
+  const handleRemoveSelectedFromAlbum = () => {
     if (!openAlbum || selectedInAlbum.size === 0) return;
-    if (
-      !confirm(
-        `Remove ${selectedInAlbum.size} item(s) from "${openAlbum.title}"? (Your files will stay safe in Photos/Drive)`
-      )
-    ) {
-      return;
-    }
-    const remaining = openAlbum.file_ids.filter((id) => !selectedInAlbum.has(id));
-    await apiFetch(`/share/album/${openAlbum.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        title: openAlbum.title,
-        file_ids: remaining,
-      }),
+    setConfirmState({
+      title: "Remove from Album?",
+      message: `Remove ${selectedInAlbum.size} item(s) from "${openAlbum.title}"? (Your files will stay safe in Photos/Drive)`,
+      confirmLabel: "Remove",
+      onConfirm: async () => {
+        setConfirmState(null);
+        const remaining = openAlbum.file_ids.filter((id) => !selectedInAlbum.has(id));
+        await apiFetch(`/share/album/${openAlbum.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            title: openAlbum.title,
+            file_ids: remaining,
+          }),
+        });
+        setSelectedInAlbum(new Set());
+        await loadData();
+      },
     });
-    setSelectedInAlbum(new Set());
-    await loadData();
   };
 
   const handleAddSelectedToAlbum = async (e: React.FormEvent) => {
@@ -737,6 +747,15 @@ export function AlbumsPanel({
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ""}
+        message={confirmState?.message || ""}
+        confirmLabel={confirmState?.confirmLabel || "Confirm"}
+        variant="danger"
+        onConfirm={() => confirmState?.onConfirm()}
+        onCancel={() => setConfirmState(null)}
+      />
     </section>
   );
 }

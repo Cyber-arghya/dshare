@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Check, Copy, ExternalLink, FolderHeart, Link2, Lock, RefreshCw, Trash2 } from "lucide-react";
 import { apiFetch, formatBytes } from "@/lib/api";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 interface ShareLinkItem {
   id: string;
@@ -31,6 +32,7 @@ export function MySharesPanel() {
   const [albums, setAlbums] = useState<AlbumShareItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadShares = useCallback(async () => {
@@ -60,16 +62,28 @@ export function MySharesPanel() {
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const handleRevokeFile = async (item: ShareLinkItem) => {
-    if (!confirm(`Revoke share link for "${item.file_name}"?`)) return;
-    await apiFetch(`/share/${item.id}`, { method: "DELETE" });
-    await loadShares();
+  const handleRevokeFile = (item: ShareLinkItem) => {
+    setConfirmState({
+      title: "Revoke Share Link?",
+      message: `Revoke share link for "${item.file_name}"?`,
+      onConfirm: async () => {
+        setConfirmState(null);
+        await apiFetch(`/share/${item.id}`, { method: "DELETE" });
+        await loadShares();
+      },
+    });
   };
 
-  const handleRevokeAlbum = async (album: AlbumShareItem) => {
-    if (!confirm(`Revoke & delete album share link "${album.title}"?`)) return;
-    await apiFetch(`/share/album/${album.id}`, { method: "DELETE" });
-    await loadShares();
+  const handleRevokeAlbum = (album: AlbumShareItem) => {
+    setConfirmState({
+      title: "Revoke Album Link?",
+      message: `Revoke & delete album share link "${album.title}"?`,
+      onConfirm: async () => {
+        setConfirmState(null);
+        await apiFetch(`/share/album/${album.id}`, { method: "DELETE" });
+        await loadShares();
+      },
+    });
   };
 
   if (loading) {
@@ -242,6 +256,15 @@ export function MySharesPanel() {
           </ul>
         )}
       </section>
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ""}
+        message={confirmState?.message || ""}
+        confirmLabel="Revoke"
+        variant="danger"
+        onConfirm={() => confirmState?.onConfirm()}
+        onCancel={() => setConfirmState(null)}
+      />
     </div>
   );
 }
