@@ -4,9 +4,19 @@ on:
   push:
     branches:
       - main
+    paths:
+      - 'backend/**'
+      - 'web/**'
+      - 'Dockerfile'
+      - 'scripts/docker-entrypoint.sh'
+      - '.github/workflows/docker-publish.yml'
     tags:
       - "v*"
   workflow_dispatch:
+
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   REGISTRY: ghcr.io
