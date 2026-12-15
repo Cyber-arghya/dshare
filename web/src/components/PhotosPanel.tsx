@@ -6,6 +6,7 @@ import {
   CheckSquare,
   Copy,
   Film,
+  FolderSync,
   Image as ImageIcon,
   Play,
   RefreshCw,
@@ -15,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { API_BASE, apiFetch, FileItem, getToken } from "@/lib/api";
+import PCAutoBackupModal from "@/components/PCAutoBackupModal";
 
 interface PhotosPanelProps {
   onPreview: (item: FileItem, allMedia: FileItem[]) => void;
@@ -161,6 +163,7 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
   const [albumUrl, setAlbumUrl] = useState<string | null>(null);
   const [albumLoading, setAlbumLoading] = useState(false);
   const [albumCopied, setAlbumCopied] = useState(false);
+  const [pcBackupOpen, setPcBackupOpen] = useState(false);
 
   const loadPhotos = useCallback(async () => {
     setError(null);
@@ -307,6 +310,15 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setPcBackupOpen(true)}
+            title="PC Folder Auto-Backup (Photos & Videos)"
+            className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/20"
+          >
+            <FolderSync className="h-3.5 w-3.5" /> PC Backup
+          </button>
 
           <button
             type="button"
@@ -513,6 +525,18 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
           </div>
         )}
       </dialog>
+
+      <PCAutoBackupModal
+        open={pcBackupOpen}
+        onClose={() => setPcBackupOpen(false)}
+        targetFolderId={null}
+        targetFolderName="Photos / Root Vault"
+        defaultMediaOnly={true}
+        onCompleted={() => {
+          void loadPhotos();
+          onChanged?.();
+        }}
+      />
     </section>
   );
 }

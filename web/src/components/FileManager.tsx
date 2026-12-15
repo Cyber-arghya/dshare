@@ -17,6 +17,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderSync,
   Image as ImageIcon,
   LayoutGrid,
   List,
@@ -33,6 +34,7 @@ import {
 } from "lucide-react";
 import { API_BASE, apiFetch, FileItem, formatBytes, getToken } from "@/lib/api";
 import { useTransfers } from "@/components/TransferContext";
+import PCAutoBackupModal from "@/components/PCAutoBackupModal";
 
 export interface Crumb {
   id: string | null;
@@ -157,6 +159,7 @@ export function FileManager({
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<FileItem | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [pcBackupOpen, setPcBackupOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const currentFolder = crumbs[crumbs.length - 1];
@@ -528,6 +531,16 @@ export function FileManager({
             >
               <FolderPlus className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">New Folder</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPcBackupOpen(true)}
+              title="PC Folder Auto-Backup (Files & Photos)"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/20"
+            >
+              <FolderSync className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">PC Backup</span>
             </button>
 
             <button
@@ -1051,6 +1064,15 @@ export function FileManager({
           </button>
         </div>
       )}
+
+      <PCAutoBackupModal
+        open={pcBackupOpen}
+        onClose={() => setPcBackupOpen(false)}
+        targetFolderId={currentFolder.id}
+        targetFolderName={currentFolder.name}
+        defaultMediaOnly={false}
+        onCompleted={() => onCrumbClick(crumbs.length - 1)}
+      />
     </div>
   );
 }
