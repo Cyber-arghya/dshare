@@ -1,0 +1,11 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.prod.example
+backend/bin
+backend/.env
+web/node_modules
+web/.next
+web/.env.local
+**/*.log

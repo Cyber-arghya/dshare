@@ -70,8 +70,6 @@ func main() {
 		Store:               store,
 		Drive:               driveClient,
 		MasterDriveFolderID: cfg.MasterDriveFolderID,
-		GoogleClientID:      cfg.GoogleClientID,
-		GoogleClientSecret:  cfg.GoogleClientSecret,
 		JWTSecret:           cfg.JWTSecret,
 		JWTExpiry:           time.Duration(cfg.JWTExpirationHours) * time.Hour,
 		BootstrapSecret:     cfg.AdminBootstrapSecret,
@@ -138,8 +136,6 @@ func main() {
 	r.Post("/auth/login", authHandler.Login)
 	r.Post("/auth/reset-password", authHandler.ResetPassword)
 	r.Post("/auth/forgot-password", authHandler.ForgotPasswordRequest)
-	r.Get("/auth/google/login", authHandler.GoogleLogin)
-	r.Get("/auth/google/callback", authHandler.GoogleCallback)
 	r.Get("/s/{token}", shareHandler.GetShareInfo)
 	r.Get("/s/{token}/download", shareHandler.DownloadShareLink)
 	r.Get("/a/{token}", shareHandler.GetAlbumInfo)

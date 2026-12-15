@@ -424,36 +424,6 @@ export default function HomePage() {
                 {forgotMsg && <p className="text-emerald-300">{forgotMsg}</p>}
               </div>
             )}
-
-            <div className="relative flex items-center py-1">
-              <div className="flex-grow border-t border-slate-800" />
-              <span className="mx-3 text-[11px] uppercase text-slate-500">or</span>
-              <div className="flex-grow border-t border-slate-800" />
-            </div>
-
-            <button
-              type="button"
-              onClick={async () => {
-                setAuthError(null);
-                try {
-                  const qs = new URLSearchParams({
-                    frontend_origin: window.location.origin,
-                  });
-                  if (authMode === "register" && inviteCode.trim()) {
-                    qs.set("invite", inviteCode.trim());
-                  }
-                  const res = await apiFetch<{ auth_url: string }>(
-                    `/auth/google/login?${qs.toString()}`
-                  );
-                  window.location.href = res.auth_url;
-                } catch (err) {
-                  setAuthError((err as Error).message);
-                }
-              }}
-              className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-950 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-800"
-            >
-              Continue with Google
-            </button>
           </form>
         </div>
       </main>

@@ -1,22 +1,26 @@
 services:
-  postgres:
-    image: postgres:16-alpine
-    container_name: dshare-postgres
+  dshare:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: dshare
     restart: unless-stopped
     environment:
-      POSTGRES_USER: dshare
-      POSTGRES_PASSWORD: dshare_local_dev_password
-      POSTGRES_DB: dshare
+      PORT: "8080"
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      POSTGRES_USER: ${POSTGRES_USER:-dshare}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dshare_local_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-dshare}
+      JWT_SECRET: ${JWT_SECRET:-dshare-change-me-in-production-min-32-chars}
+      JWT_EXPIRATION_HOURS: ${JWT_EXPIRATION_HOURS:-720}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+      API_URL: ${API_URL:-http://localhost:8080}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "3000:3000"
+      - "8080:8080"
     volumes:
       - dshare_pgdata:/var/lib/postgresql/data
-      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dshare -d dshare"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
 
 volumes:
   dshare_pgdata:

@@ -20,7 +20,7 @@ For full architectural context, codebase map, engineering invariants, and user m
 - **Multi-Gmail Migration & Google Takeout Importer:**
   - **Takeout `.zip` Import:** Streams ZIP64 archives directly in browser, reads `.json` `photoTakenTime` into `taken_at` without uploading `.json` clutter, and deduplicates via SHA-256 hash check.
   - **Safe Drive Link & Secondary Gmail OAuth:** Browse secondary Gmail Drives, download to PC, import to **5TB Vault** or **Direct Gmail -> Gmail Transfer** with **Pause / Resume / Stop / Delete** job controls.
-- **Multi-User Admin/Moderator Console & Setup Wizard:** First-run browser Setup Wizard, Google Sign-In, role-based **Admin / Moderator** invite pools with real-time **Max GB** validation, manual-refresh controls, Admin Notification Bell, self-service **Change Password**, and Login **Forgot Password?** reset requests.
+- **Multi-User Admin/Moderator Console & Setup Wizard:** First-run browser Setup Wizard, role-based **Admin / Moderator** invite pools with real-time **Max GB** validation, manual-refresh controls, Admin Notification Bell, self-service **Change Password**, and Login **Forgot Password?** reset requests.
 - **30-Day Free Trial, Wallet, UID Transfers, Discount Coupons & Termux:API Auto-Verifier:** New users start with a 30-day free trial, receive a unique short **UID** (`DS-1001`, `DS-1002`, ...), and auto-suspend if unpaid (`suspended_unpaid` users can still access Billing to reactivate). Features a mobile-first **Subscription | Add Balance | Transfer | History** hub, instant **User-to-User Wallet Transfers** by UID or email, clickable header **Wallet Pill**, **Discount Coupons** (`%` or fixed BDT), 3-way bKash verification (`TrxID` + `Sender Phone` + `Sent Amount`) via Android **Termux:API** (`scripts/termux-setup.sh`), screenshot proof uploads stored in Master Drive (`_Dshare_Payment_Proofs`), and an Admin **Finance & Monitoring** tab (total revenue, wallet totals, Most Paid Users leaderboard, and Pending/Approved/Rejected ledger).
 
 ## Who Can Use Dshare & What You Need
@@ -45,18 +45,21 @@ Anyone with a **Gmail account** can run their own Dshare instance for **\$0** (z
 4. *(Optional)* **Public Sharing Domain:** Connect any domain to a free **Cloudflare Tunnel** (`cloudflared`) pointing to `:3000` (Web) and `:8080` (Go API).
 5. **First-Run Setup Wizard:** Open `http://localhost:3000` -> create your Admin account -> enter your Google Client ID, Client Secret, and `PrivateCloud_Users` Folder ID -> generate **Invite Codes** in the **Admin** tab for family/friends.
 
-## Quick Self-Host Deployment (Docker + GHCR)
+## Quick Self-Host Deployment (Single All-in-One Docker Container)
 
-1. Copy the production environment template and set your secrets:
+Run the entire stack (**PostgreSQL 16 + Go API + Next.js Web**) inside **1 container** (`restart: unless-stopped`):
+
+1. Copy the environment template and set your secrets (optional for local testing):
    ```bash
    cp .env.prod.example .env
    ```
    Edit `.env` and set `POSTGRES_PASSWORD`, `JWT_SECRET` (at least 32 characters), `ALLOWED_ORIGINS`, and `NEXT_PUBLIC_API_URL`.
 
-2. Start PostgreSQL, Go API, and Next.js Web Portal:
+2. Build and start the single container:
    ```bash
-   docker compose -f docker-compose.prod.yml up -d
+   docker compose up -d --build
    ```
+   *(For prebuilt GHCR images with separate containers, you can still use `docker compose -f docker-compose.prod.yml up -d`.)*
 
 3. Open `http://localhost:3000` (or your Cloudflare Tunnel domain) to complete the **First-Time Setup Wizard** in your browser.
 
