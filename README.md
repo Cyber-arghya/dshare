@@ -47,7 +47,7 @@ Anyone with a **Gmail account** can run their own Dshare instance for **\$0** (z
 
 ## Minimum-Click Self-Host Deployment (1 Container — Windows / Ubuntu / VPS)
 
-Everything (**PostgreSQL 16 + Go API `:8080` + Next.js `:3000` + optional Cloudflare Tunnel**) runs inside **1 single Docker container** (`dshare`, `restart: unless-stopped`).
+Everything (**PostgreSQL 16 + Go API `:4321` + Next.js `:4320` + optional Cloudflare Tunnel**) runs inside **1 single Docker container** (`dshare`, `restart: unless-stopped`).
 
 ### For Any New User (Fresh Setup on Ubuntu / Linux VPS / Windows WSL2)
 1. Clone and enter the repository:
@@ -58,12 +58,12 @@ Everything (**PostgreSQL 16 + Go API `:8080` + Next.js `:3000` + optional Cloudf
    ```bash
    cp .env.prod.example .env
    ```
-   Set `POSTGRES_PASSWORD`, `JWT_SECRET` (32+ chars), `ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`, `API_URL`, and optional `CLOUDFLARE_TUNNEL_TOKEN`. *(For local `http://localhost:3000`, you can skip editing `.env`.)*
+   Set `POSTGRES_PASSWORD`, `JWT_SECRET` (32+ chars), `ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`, `API_URL`, and optional `CLOUDFLARE_TUNNEL_TOKEN`. *(For local `http://localhost:4320`, you can skip editing `.env`.)*
 3. Build and start the single container:
    ```bash
    docker compose up -d --build
    ```
-4. Open `http://localhost:3000` (or your domain) to complete the **First-Time Setup Wizard** in your browser.
+4. Open `http://localhost:4320` (or your domain) to complete the **First-Time Setup Wizard** in your browser.
 
 ### For Owner (Restoring Existing Vault on a New PC or VPS)
 1. Clone the repo (`git clone https://github.com/Cyber-arghya/dshare.git && cd dshare`), copy your `.env` (with `JWT_SECRET`, `CLOUDFLARE_TUNNEL_TOKEN` or `CLOUDFLARED_DIR`), and start the container:

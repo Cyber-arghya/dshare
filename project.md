@@ -16,7 +16,7 @@ Build a fast, secure, self-hosted **5TB Private Cloud** backed by a single maste
 ## 2. Tech Stack & Live Infrastructure
 | Layer | Technology | Details |
 | :--- | :--- | :--- |
-| **Runtime Container** | **Single Multi-Stage Docker Container (`dshare`)** | Runs PostgreSQL 16 + Go API (`:8080`) + Next.js Standalone (`:3000`) + optional `cloudflared` under `USER dshare` |
+| **Runtime Container** | **Single Multi-Stage Docker Container (`dshare`)** | Runs PostgreSQL 16 + Go API (`:4321` host / `:8080` container) + Next.js (`:4320` host / `:3000` container) + optional `cloudflared` under `USER dshare` |
 | **Backend API** | **Go (Golang)** + `chi/v5` + `pgx/v5` | Built into `/app/dshare-server`, listens on `:8080` |
 | **Database** | **PostgreSQL 16** (persisted in `dshare_pgdata` volume) | DB `dshare` on `127.0.0.1:5432`, schema in [`db/schema.sql`](file:///c:/Users/worka/Desktop/Dshare/db/schema.sql) |
 | **Frontend Web** | **Next.js 15** (App Router, TypeScript, Tailwind CSS) | Standalone `node server.js`, listens on `:3000` |

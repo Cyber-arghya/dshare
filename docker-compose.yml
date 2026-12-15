@@ -13,13 +13,13 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-dshare}
       JWT_SECRET: ${JWT_SECRET:-dshare-change-me-in-production-min-32-chars}
       JWT_EXPIRATION_HOURS: ${JWT_EXPIRATION_HOURS:-720}
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
-      API_URL: ${API_URL:-http://localhost:8080}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:4320}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4321}
+      API_URL: ${API_URL:-http://localhost:4321}
       CLOUDFLARE_TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
     ports:
-      - "3000:3000"
-      - "8080:8080"
+      - "${WEB_PORT:-4320}:3000"
+      - "${API_PORT:-4321}:8080"
     volumes:
       - dshare_pgdata:/var/lib/postgresql/data
       - ${CLOUDFLARED_DIR:-./.cloudflared}:/app/cloudflared:ro
