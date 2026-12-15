@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/dshare/private-cloud/internal/backup"
 	"github.com/dshare/private-cloud/internal/db"
 	"github.com/dshare/private-cloud/internal/gdrive"
 	"github.com/dshare/private-cloud/internal/security"
@@ -19,9 +20,11 @@ import (
 
 // AdminHandler provides multi-user management, quota control, and system stats.
 type AdminHandler struct {
-	Store db.Store
-	Drive gdrive.DriveClient
-	Hub   *EventHub
+	Store       db.Store
+	Drive       gdrive.DriveClient
+	Hub         *EventHub
+	DatabaseURL string
+	R2          backup.R2Config
 }
 
 type updateUserRequest struct {
@@ -654,4 +657,47 @@ func (h *AdminHandler) RevokeDataExportRequest(w http.ResponseWriter, r *http.Re
 	}
 	h.Hub.Broadcast("export_updated")
 	writeJSON(w, http.StatusOK, map[string]any{"request": updated})
+}
+
+// GetBackupStatus returns Cloudflare R2 backup configuration status and last backup metadata.
+func (h *AdminHandler) GetBackupStatus(w http.ResponseWriter, r *http.Request) {
+	lastAt, _ := h.Store.GetSetting(r.Context(), "last_r2_backup_at")
+	lastDate, _ := h.Store.GetSetting(r.Context(), "last_r2_backup_date")
+	lastBytes, _ := h.Store.GetSetting(r.Context(), "last_r2_backup_bytes")
+	lastErr, _ := h.Store.GetSetting(r.Context(), "last_r2_backup_error")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"r2_configured":     h.R2.IsConfigured(),
+		"r2_bucket":         h.R2.Bucket,
+		"last_backup_at":    lastAt,
+		"last_backup_date":  lastDate,
+		"last_backup_bytes": lastBytes,
+		"last_backup_error": lastErr,
+	})
+}
+
+// TriggerR2Backup manually triggers an immediate pg_dump -> gzip -> Cloudflare R2 upload.
+func (h *AdminHandler) TriggerR2Backup(w http.ResponseWriter, r *http.Request) {
+	sizeBytes, err := backup.RunDailyBackupIfDue(r.Context(), h.R2, h.DatabaseURL, h.Store, true)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "uploaded",
+		"size_bytes": sizeBytes,
+	})
+}
+
+// DownloadBackup streams a fresh gzipped PostgreSQL dump directly to the Admin's browser.
+func (h *AdminHandler) DownloadBackup(w http.ResponseWriter, r *http.Request) {
+	gzBytes, err := backup.DumpDatabaseGzip(r.Context(), h.DatabaseURL)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	filename := fmt.Sprintf("dshare-backup-%s.sql.gz", time.Now().UTC().Format("2006-01-02"))
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(gzBytes)
 }

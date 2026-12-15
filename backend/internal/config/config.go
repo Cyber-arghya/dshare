@@ -23,6 +23,10 @@ type Config struct {
 	JWTSecret            string
 	JWTExpirationHours   int
 	AdminBootstrapSecret string
+	R2AccountID          string
+	R2AccessKeyID        string
+	R2SecretAccessKey    string
+	R2Bucket             string
 }
 
 // Load reads .env (if present) and validates required environment variables.
@@ -70,6 +74,13 @@ func Load() (*Config, error) {
 		JWTSecret:            strings.TrimSpace(os.Getenv("JWT_SECRET")),
 		JWTExpirationHours:   expHours,
 		AdminBootstrapSecret: strings.TrimSpace(os.Getenv("ADMIN_BOOTSTRAP_SECRET")),
+		R2AccountID:          strings.TrimSpace(os.Getenv("R2_ACCOUNT_ID")),
+		R2AccessKeyID:        strings.TrimSpace(os.Getenv("R2_ACCESS_KEY_ID")),
+		R2SecretAccessKey:    strings.TrimSpace(os.Getenv("R2_SECRET_ACCESS_KEY")),
+		R2Bucket:             strings.TrimSpace(os.Getenv("R2_BUCKET")),
+	}
+	if cfg.R2Bucket == "" {
+		cfg.R2Bucket = "dshare-backups"
 	}
 
 	if cfg.DatabaseURL == "" {

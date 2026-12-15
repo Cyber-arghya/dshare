@@ -23,6 +23,7 @@ import { API_BASE, apiFetch, ensureApiBase, formatBytes, getToken, User } from "
 import { AdminCouponsPanel } from "@/components/AdminCouponsPanel";
 import { AdminOAuthAppsPanel } from "@/components/AdminOAuthAppsPanel";
 import { AdminExportRequestsPanel } from "@/components/AdminExportRequestsPanel";
+import { AdminBackupPanel } from "@/components/AdminBackupPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { AdminFinancePanel } from "@/components/AdminFinancePanel";
 
@@ -114,7 +115,6 @@ export function AdminConsole({
   const [invites, setInvites] = useState<InviteItem[]>([]);
   const [inviteQuotaGB, setInviteQuotaGB] = useState("500");
   const [inviteLabel, setInviteLabel] = useState("");
-  const [inviteExpiryHours, setInviteExpiryHours] = useState("0");
   const [inviteRole, setInviteRole] = useState<"user" | "moderator">("user");
   const [inviteBillingStatus, setInviteBillingStatus] = useState<"active" | "free">("active");
   const [inviteAccessDays, setInviteAccessDays] = useState("30");
@@ -253,7 +253,6 @@ export function AdminConsole({
     e.preventDefault();
     setError(null);
     const gb = Number(inviteQuotaGB) || 500;
-    const hours = Number(inviteExpiryHours) || 0;
     const days = inviteBillingStatus === "free" ? 0 : Math.max(1, Number(inviteAccessDays) || 30);
     const maxGmails = Math.max(0, Number.parseInt(inviteMaxGmails, 10) || 0);
     try {
@@ -262,7 +261,6 @@ export function AdminConsole({
         body: JSON.stringify({
           quota_bytes: gb * 1024 * 1024 * 1024,
           label: inviteLabel.trim() || undefined,
-          expires_in_hours: hours > 0 ? hours : undefined,
           ...(isAdmin
             ? {
                 role: inviteRole,
@@ -1226,6 +1224,7 @@ export function AdminConsole({
       {/* Coupons & bKash Personal & Termux SMS Auto-Verifier Settings */}
       {isAdmin && adminSubTab === "settings" && (
         <div className="space-y-5">
+          <AdminBackupPanel />
           <AdminOAuthAppsPanel onChanged={() => void loadAll()} />
           <AdminCouponsPanel />
         <section className="rounded-xl border border-slate-800 bg-slate-900">

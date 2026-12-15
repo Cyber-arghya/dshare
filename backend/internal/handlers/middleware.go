@@ -58,9 +58,9 @@ func RequireAuth(jwtSecret string, store db.Store) func(http.Handler) http.Handl
 					user.BillingStatus = "suspended_unpaid"
 				}
 				if !user.IsActive {
-					// Allow suspended_unpaid users to access billing, /auth/me, and Request My Data routes
+					// Allow suspended_unpaid users to access billing, /auth/me, notifications, and Request My Data routes
 					allowBilling := user.BillingStatus == "suspended_unpaid" &&
-						(r.URL.Path == "/auth/me" || r.URL.Path == "/account/export-request" || r.URL.Path == "/billing/config" || r.URL.Path == "/billing/submit" || r.URL.Path == "/billing/pay-wallet" || r.URL.Path == "/billing/subscribe" || r.URL.Path == "/billing/coupon/preview" || r.URL.Path == "/events/stream")
+						(r.URL.Path == "/auth/me" || r.URL.Path == "/account/export-request" || r.URL.Path == "/notifications" || r.URL.Path == "/notifications/read" || r.URL.Path == "/billing/config" || r.URL.Path == "/billing/submit" || r.URL.Path == "/billing/pay-wallet" || r.URL.Path == "/billing/subscribe" || r.URL.Path == "/billing/coupon/preview" || r.URL.Path == "/events/stream")
 					if !allowBilling {
 						writeError(w, http.StatusUnauthorized, "account is suspended or unavailable")
 						return

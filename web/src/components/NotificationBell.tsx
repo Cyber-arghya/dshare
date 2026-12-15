@@ -164,7 +164,7 @@ export function NotificationBell({
                           {busyId === n.id ? "..." : "Mark Paid (+30d)"}
                         </button>
                       )}
-                      {isAdmin && n.action_type === "view_user" && (
+                      {isAdmin && (n.action_type === "view_user" || n.action_type === "view_exports" || n.action_type === "open_settings") && (
                         <button
                           type="button"
                           onClick={() => {
@@ -174,7 +174,8 @@ export function NotificationBell({
                           }}
                           className="inline-flex items-center gap-1 rounded bg-sky-600/20 px-2 py-0.5 text-[10px] font-semibold text-sky-300 hover:bg-sky-600/30"
                         >
-                          <ExternalLink className="h-3 w-3" /> View Users
+                          <ExternalLink className="h-3 w-3" />{" "}
+                          {n.action_type === "view_exports" ? "Open Exports" : n.action_type === "open_settings" ? "Check Backup" : "View Users"}
                         </button>
                       )}
                     </div>

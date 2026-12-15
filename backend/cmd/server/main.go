@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 
+	"github.com/dshare/private-cloud/internal/backup"
 	"github.com/dshare/private-cloud/internal/config"
 	"github.com/dshare/private-cloud/internal/db"
 	"github.com/dshare/private-cloud/internal/gdrive"
@@ -54,11 +55,19 @@ func main() {
 		JWTSecret: cfg.JWTSecret,
 		JWTExpiry: time.Duration(cfg.JWTExpirationHours) * time.Hour,
 	}
+	r2Cfg := backup.R2Config{
+		AccountID:       cfg.R2AccountID,
+		AccessKeyID:     cfg.R2AccessKeyID,
+		SecretAccessKey: cfg.R2SecretAccessKey,
+		Bucket:          cfg.R2Bucket,
+	}
 	eventHub := handlers.NewEventHub()
 	adminHandler := &handlers.AdminHandler{
-		Store: store,
-		Drive: driveClient,
-		Hub:   eventHub,
+		Store:       store,
+		Drive:       driveClient,
+		Hub:         eventHub,
+		DatabaseURL: cfg.DatabaseURL,
+		R2:          r2Cfg,
 	}
 	billingHandler := &handlers.BillingHandler{
 		Store: store,
@@ -248,16 +257,33 @@ func main() {
 			r.Get("/admin/export-requests", adminHandler.ListDataExportRequests)
 			r.Post("/admin/export-requests/{id}/fulfill", adminHandler.FulfillDataExportRequest)
 			r.Post("/admin/export-requests/{id}/revoke", adminHandler.RevokeDataExportRequest)
+			r.Get("/admin/backup/status", adminHandler.GetBackupStatus)
+			r.Post("/admin/backup/r2", adminHandler.TriggerR2Backup)
+			r.Get("/admin/backup/download", adminHandler.DownloadBackup)
 		})
 	})
 
-	// Background billing grace-period & 7-day auto-suspend ticker
+	// Background billing expiry + portable daily Cloudflare R2 backup ticker
 	go func() {
 		_ = store.ProcessBillingGraceAndSuspensions(context.Background())
+		if r2Cfg.IsConfigured() {
+			if n, bErr := backup.RunDailyBackupIfDue(context.Background(), r2Cfg, cfg.DatabaseURL, store, false); bErr != nil {
+				log.Printf("daily R2 backup check failed: %v", bErr)
+			} else if n > 0 {
+				log.Printf("daily R2 backup uploaded (%d bytes)", n)
+			}
+		}
 		ticker := time.NewTicker(1 * time.Hour)
 		defer ticker.Stop()
 		for range ticker.C {
 			_ = store.ProcessBillingGraceAndSuspensions(context.Background())
+			if r2Cfg.IsConfigured() {
+				if n, bErr := backup.RunDailyBackupIfDue(context.Background(), r2Cfg, cfg.DatabaseURL, store, false); bErr != nil {
+					log.Printf("hourly R2 backup check failed: %v", bErr)
+				} else if n > 0 {
+					log.Printf("daily R2 backup uploaded (%d bytes)", n)
+				}
+			}
 		}
 	}()
 
