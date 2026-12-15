@@ -25,6 +25,9 @@ class _VaultTabState extends State<VaultTab> {
   final Set<String> _selectedIds = {};
   bool _loading = true;
   bool _uploading = false;
+  bool _onlyStarred = false;
+  bool _showSearch = false;
+  String _searchQuery = '';
   String? _error;
   final List<Map<String, String>> _crumbs = [];
 
@@ -42,7 +45,18 @@ class _VaultTabState extends State<VaultTab> {
       _error = null;
     });
     try {
-      final list = await widget.api.listFiles(parentId: _currentFolderId);
+      List<dynamic> list;
+      if (_searchQuery.trim().isNotEmpty) {
+        final res = await widget.api.getJson(
+          '/files/search?q=${Uri.encodeComponent(_searchQuery.trim())}',
+        );
+        list = (res['files'] as List<dynamic>?) ?? [];
+      } else if (_onlyStarred) {
+        final res = await widget.api.getJson('/files/starred');
+        list = (res['files'] as List<dynamic>?) ?? [];
+      } else {
+        list = await widget.api.listFiles(parentId: _currentFolderId);
+      }
       setState(() => _files = list);
     } catch (e) {
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
@@ -117,6 +131,45 @@ class _VaultTabState extends State<VaultTab> {
                     ),
                   ),
                   IconButton(
+                    tooltip: 'Search Vault',
+                    icon: Icon(
+                      _showSearch ? Icons.search_off : Icons.search,
+                      color: _showSearch ? const Color(0xFF38BDF8) : const Color(0xFF94A3B8),
+                      size: 20,
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        _showSearch = !_showSearch;
+                        if (!_showSearch && _searchQuery.isNotEmpty) {
+                          _searchQuery = '';
+                          _load();
+                        }
+                      });
+                    },
+                  ),
+                  IconButton(
+                    tooltip: 'Starred Only',
+                    icon: Icon(
+                      _onlyStarred ? Icons.star : Icons.star_border,
+                      color: _onlyStarred ? const Color(0xFFFBBF24) : const Color(0xFF94A3B8),
+                      size: 20,
+                    ),
+                    onPressed: () {
+                      setState(() => _onlyStarred = !_onlyStarred);
+                      _load();
+                    },
+                  ),
+                  IconButton(
+                    tooltip: 'New Folder',
+                    icon: const Icon(Icons.create_new_folder_outlined, color: Color(0xFF38BDF8), size: 20),
+                    onPressed: () => FileActionsHelper.createFolderDialog(
+                      context,
+                      widget.api,
+                      _currentFolderId,
+                      _load,
+                    ),
+                  ),
+                  IconButton(
                     tooltip: 'Recycle Bin',
                     icon: const Icon(Icons.delete_outline, color: Color(0xFFFDA4AF), size: 20),
                     onPressed: () => FileActionsHelper.openBinSheet(
@@ -131,6 +184,24 @@ class _VaultTabState extends State<VaultTab> {
                 ],
               ),
             ),
+            if (_showSearch)
+              Container(
+                color: const Color(0xFF0F172A),
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: TextField(
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    hintText: 'Search files in vault...',
+                    isDense: true,
+                    prefixIcon: Icon(Icons.search, size: 18),
+                    border: OutlineInputBorder(),
+                  ),
+                  onSubmitted: (val) {
+                    setState(() => _searchQuery = val);
+                    _load();
+                  },
+                ),
+              ),
             if (_selectedIds.isNotEmpty)
               FileActionBar(
                 selectedCount: _selectedIds.length,
@@ -144,6 +215,13 @@ class _VaultTabState extends State<VaultTab> {
                       _selectedIds.addAll(_files.map((f) => f['id'].toString()));
                     }
                   });
+                },
+                onDownloadSelected: () {
+                  final sel = _files
+                      .where((f) => _selectedIds.contains(f['id'].toString()) && f['is_folder'] != true)
+                      .cast<Map<String, dynamic>>()
+                      .toList();
+                  FileActionsHelper.bulkDownloadMedia(context, widget.api, sel);
                 },
                 onStarSelected: () => FileActionsHelper.bulkStar(
                   context,

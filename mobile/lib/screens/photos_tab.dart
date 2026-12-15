@@ -399,6 +399,13 @@ class _PhotosTabState extends State<PhotosTab> {
                     }
                   });
                 },
+                onDownloadSelected: () {
+                  final sel = _photos
+                      .where((p) => _selectedIds.contains(p['id'].toString()))
+                      .cast<Map<String, dynamic>>()
+                      .toList();
+                  FileActionsHelper.bulkDownloadMedia(context, widget.api, sel);
+                },
                 onCreateAlbum: () => FileActionsHelper.createAlbumDialog(
                   context,
                   widget.api,

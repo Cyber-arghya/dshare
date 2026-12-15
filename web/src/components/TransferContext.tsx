@@ -134,7 +134,8 @@ export function TransferProvider({
   const [uploads, setUploads] = useState<GlobalUploadTask[]>([]);
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
   const uploadAbortReasonRef = useRef<Map<string, "pause" | "remove">>(new Map());
-  const uploadQueueRunningRef = useRef(false);
+  const activeUploadIdsRef = useRef<Set<string>>(new Set());
+  const MAX_CONCURRENT_UPLOADS = 3;
   const uploadsRef = useRef<GlobalUploadTask[]>([]);
   uploadsRef.current = uploads;
 
@@ -153,16 +154,16 @@ export function TransferProvider({
     onVaultChangedRef.current?.();
   }, []);
 
-  // --- Normal Resumable Uploads ---
+  // --- Normal Resumable Uploads (3x Parallel Workers) ---
   const processNextUpload = useCallback(async () => {
-    if (uploadQueueRunningRef.current) return;
-    uploadQueueRunningRef.current = true;
-
-    try {
+    const runWorker = async () => {
       while (true) {
-        const nextTask = uploadsRef.current.find((t) => t.status === "queued");
+        const nextTask = uploadsRef.current.find(
+          (t) => t.status === "queued" && !activeUploadIdsRef.current.has(t.id)
+        );
         if (!nextTask) break;
 
+        activeUploadIdsRef.current.add(nextTask.id);
         const controller = new AbortController();
         uploadControllersRef.current.set(nextTask.id, controller);
         uploadAbortReasonRef.current.delete(nextTask.id);
@@ -235,13 +236,16 @@ export function TransferProvider({
             );
           }
         } finally {
+          activeUploadIdsRef.current.delete(nextTask.id);
           uploadControllersRef.current.delete(nextTask.id);
           uploadAbortReasonRef.current.delete(nextTask.id);
         }
       }
-    } finally {
-      uploadQueueRunningRef.current = false;
-    }
+    };
+
+    const needed = Math.max(0, MAX_CONCURRENT_UPLOADS - activeUploadIdsRef.current.size);
+    if (needed === 0) return;
+    await Promise.all(Array.from({ length: needed }, () => runWorker()));
   }, [notifyVaultChanged]);
 
   const enqueueUploads = useCallback(

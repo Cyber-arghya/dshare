@@ -1,6 +1,6 @@
 import { apiFetch } from "@/lib/api";
 
-const CHUNK_SIZE = 4 * 1024 * 1024; // 4MB (256KB-aligned for Google Drive)
+const CHUNK_SIZE = 20 * 1024 * 1024; // 20MB (256KB-aligned for Google Drive)
 
 export interface ResumableUploadState {
   uploadUrl?: string;

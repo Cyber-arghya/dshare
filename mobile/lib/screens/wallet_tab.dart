@@ -245,6 +245,67 @@ class _WalletTabState extends State<WalletTab> {
         Card(
           color: const Color(0xFF0F172A),
           child: ListTile(
+            leading: const Icon(Icons.key, color: Color(0xFF38BDF8)),
+            title: const Text('Account Password'),
+            subtitle: const Text('Update your Dshare login password', style: TextStyle(fontSize: 12)),
+            trailing: OutlinedButton(
+              onPressed: () async {
+                final curCtrl = TextEditingController();
+                final newCtrl = TextEditingController();
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    backgroundColor: const Color(0xFF0F172A),
+                    title: const Text('Change Password'),
+                    content: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextField(
+                          controller: curCtrl,
+                          obscureText: true,
+                          decoration: const InputDecoration(labelText: 'Current Password', border: OutlineInputBorder()),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: newCtrl,
+                          obscureText: true,
+                          decoration: const InputDecoration(labelText: 'New Password (min 8 chars)', border: OutlineInputBorder()),
+                        ),
+                      ],
+                    ),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                      FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Update')),
+                    ],
+                  ),
+                );
+                if (ok != true) return;
+                try {
+                  await widget.api.postJson('/auth/change-password', {
+                    'current_password': curCtrl.text,
+                    'new_password': newCtrl.text,
+                  });
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Password updated!')),
+                    );
+                  }
+                } catch (e) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Password error: $e')),
+                    );
+                  }
+                }
+              },
+              child: const Text('Change'),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          color: const Color(0xFF0F172A),
+          child: ListTile(
             leading: const Icon(Icons.system_update, color: Color(0xFF38BDF8)),
             title: const Text('App Updates'),
             subtitle: Text('Installed: v$_appVersion', style: const TextStyle(fontSize: 12)),

@@ -26,7 +26,7 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
-  int _tab = 0;
+  int _tab = 1; // Open Photos tab first like a mobile gallery app
   List<dynamic> _albums = [];
 
   @override

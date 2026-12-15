@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:gal/gal.dart';
 import '../services/api_client.dart';
 
 class FileActionBar extends StatelessWidget {
@@ -8,6 +9,7 @@ class FileActionBar extends StatelessWidget {
   final bool showAlbum;
   final VoidCallback onSelectAll;
   final VoidCallback? onCreateAlbum;
+  final VoidCallback? onDownloadSelected;
   final VoidCallback onStarSelected;
   final VoidCallback onDeleteSelected;
   final VoidCallback onClear;
@@ -19,6 +21,7 @@ class FileActionBar extends StatelessWidget {
     this.showAlbum = false,
     required this.onSelectAll,
     this.onCreateAlbum,
+    this.onDownloadSelected,
     required this.onStarSelected,
     required this.onDeleteSelected,
     required this.onClear,
@@ -47,6 +50,13 @@ class FileActionBar extends StatelessWidget {
             ),
             onPressed: onSelectAll,
           ),
+          if (onDownloadSelected != null)
+            IconButton(
+              tooltip: 'Download Selected',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.download, size: 19, color: Color(0xFF34D399)),
+              onPressed: onDownloadSelected,
+            ),
           if (showAlbum && onCreateAlbum != null)
             IconButton(
               tooltip: 'Create Album',
@@ -79,6 +89,41 @@ class FileActionBar extends StatelessWidget {
 }
 
 class FileActionsHelper {
+  static Future<void> bulkDownloadMedia(
+    BuildContext context,
+    ApiClient api,
+    List<Map<String, dynamic>> items,
+  ) async {
+    if (items.isEmpty) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Downloading ${items.length} file(s)...')),
+    );
+    var ok = 0;
+    const batchSize = 3;
+    for (var i = 0; i < items.length; i += batchSize) {
+      final slice = items.sublist(i, (i + batchSize) > items.length ? items.length : i + batchSize);
+      await Future.wait(slice.map((item) async {
+        try {
+          final id = item['id'].toString();
+          final name = (item['name'] ?? 'file').toString();
+          final mime = (item['mime_type'] ?? '').toString().toLowerCase();
+          final file = await api.downloadToTemp(id, name, persistentCache: true);
+          if (mime.startsWith('video/')) {
+            await Gal.putVideo(file.path);
+          } else if (mime.startsWith('image/')) {
+            await Gal.putImage(file.path);
+          }
+          ok++;
+        } catch (_) {}
+      }));
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Downloaded $ok/${items.length} item(s).')),
+      );
+    }
+  }
+
   static Future<void> bulkMoveToBin(
     BuildContext context,
     ApiClient api,
@@ -116,13 +161,44 @@ class FileActionsHelper {
     VoidCallback onDone,
   ) async {
     if (ids.isEmpty) return;
-    await Future.wait(ids.map((id) => api.patchJson('/files/$id/star', {'is_starred': starred})));
+    await Future.wait(ids.map((id) => api.patchJson('/files/$id/star', {'starred': starred})));
     onDone();
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(starred ? 'Added star to ${ids.length} item(s).' : 'Removed star.')),
       );
     }
+  }
+
+  static Future<void> createFolderDialog(
+    BuildContext context,
+    ApiClient api,
+    String? parentFolderId,
+    VoidCallback onDone,
+  ) async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF0F172A),
+        title: const Text('New Folder'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'Folder name'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Create')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+    await api.postJson('/files/folders', {
+      'name': name,
+      if (parentFolderId != null) 'parent_folder_id': parentFolderId,
+    });
+    onDone();
   }
 
   static Future<void> renameItem(
@@ -149,7 +225,7 @@ class FileActionsHelper {
       ),
     );
     if (next == null || next.isEmpty || next == item['name']) return;
-    await api.patchJson('/files/${item['id']}', {'name': next});
+    await api.patchJson('/files/${item['id']}/rename', {'name': next});
     onDone();
   }
 
@@ -159,7 +235,7 @@ class FileActionsHelper {
     Map<String, dynamic> item,
   ) async {
     try {
-      final res = await api.postJson('/files/${item['id']}/share', {});
+      final res = await api.postJson('/share', {'file_id': item['id']});
       final token = (res['short_token'] ?? '').toString();
       final webUrl = api.baseUrl.replaceFirst('dshare-api.', 'cloud.');
       final link = '$webUrl/s/$token';
@@ -252,6 +328,7 @@ class _BinSheet extends StatefulWidget {
 
 class _BinSheetState extends State<_BinSheet> {
   List<dynamic> _items = [];
+  final Set<String> _selectedIds = {};
   bool _loading = true;
 
   @override
@@ -263,8 +340,13 @@ class _BinSheetState extends State<_BinSheet> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final res = await widget.api.getJson('/files/bin');
-      if (mounted) setState(() => _items = (res['files'] as List<dynamic>?) ?? []);
+      final res = await widget.api.getJson('/files/trash');
+      if (mounted) {
+        setState(() {
+          _items = (res['files'] as List<dynamic>?) ?? [];
+          _selectedIds.clear();
+        });
+      }
     } catch (_) {
       if (mounted) setState(() => _items = []);
     } finally {
@@ -272,31 +354,71 @@ class _BinSheetState extends State<_BinSheet> {
     }
   }
 
+  Future<void> _restoreIds(List<String> ids) async {
+    if (ids.isEmpty) return;
+    await Future.wait(ids.map((id) => widget.api.postJson('/files/$id/restore', {})));
+    widget.onChanged();
+    await _load();
+  }
+
+  Future<void> _deleteIdsForever(List<String> ids) async {
+    if (ids.isEmpty) return;
+    await Future.wait(ids.map((id) => widget.api.deleteJson('/files/$id?permanent=true')));
+    widget.onChanged();
+    await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
     return SafeArea(
       child: SizedBox(
-        height: MediaQuery.of(context).size.height * 0.65,
+        height: MediaQuery.of(context).size.height * 0.72,
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
               child: Row(
                 children: [
-                  const Icon(Icons.delete_outline, color: Color(0xFFFDA4AF)),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text('Recycle Bin', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const Icon(Icons.delete_outline, color: Color(0xFFFDA4AF), size: 20),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Recycle Bin (${_items.length})',
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                    ),
                   ),
-                  if (_items.isNotEmpty)
+                  if (_items.isNotEmpty) ...[
+                    TextButton(
+                      onPressed: () => _restoreIds(
+                        _selectedIds.isNotEmpty
+                            ? _selectedIds.toList()
+                            : _items.map((e) => e['id'].toString()).toList(),
+                      ),
+                      child: Text(
+                        _selectedIds.isNotEmpty
+                            ? 'Restore (${_selectedIds.length})'
+                            : 'Restore All',
+                        style: const TextStyle(color: Color(0xFF34D399), fontSize: 12),
+                      ),
+                    ),
                     TextButton(
                       onPressed: () async {
-                        await widget.api.deleteJson('/files/bin');
-                        widget.onChanged();
-                        await _load();
+                        if (_selectedIds.isNotEmpty) {
+                          await _deleteIdsForever(_selectedIds.toList());
+                        } else {
+                          await widget.api.deleteJson('/files/trash');
+                          widget.onChanged();
+                          await _load();
+                        }
                       },
-                      child: const Text('Empty Bin', style: TextStyle(color: Color(0xFFFDA4AF))),
+                      child: Text(
+                        _selectedIds.isNotEmpty
+                            ? 'Delete (${_selectedIds.length})'
+                            : 'Empty Bin',
+                        style: const TextStyle(color: Color(0xFFFDA4AF), fontSize: 12),
+                      ),
                     ),
+                  ],
                 ],
               ),
             ),
@@ -312,7 +434,18 @@ class _BinSheetState extends State<_BinSheet> {
                             final f = _items[idx] as Map<String, dynamic>;
                             final id = f['id'].toString();
                             final name = (f['name'] ?? 'Item').toString();
+                            final sel = _selectedIds.contains(id);
                             return ListTile(
+                              leading: Checkbox(
+                                value: sel,
+                                onChanged: (v) => setState(() {
+                                  if (v == true) {
+                                    _selectedIds.add(id);
+                                  } else {
+                                    _selectedIds.remove(id);
+                                  }
+                                }),
+                              ),
                               title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
@@ -320,20 +453,12 @@ class _BinSheetState extends State<_BinSheet> {
                                   IconButton(
                                     tooltip: 'Restore',
                                     icon: const Icon(Icons.restore, color: Color(0xFF34D399)),
-                                    onPressed: () async {
-                                      await widget.api.postJson('/files/$id/restore', {});
-                                      widget.onChanged();
-                                      await _load();
-                                    },
+                                    onPressed: () => _restoreIds([id]),
                                   ),
                                   IconButton(
                                     tooltip: 'Delete Permanently',
                                     icon: const Icon(Icons.delete_forever, color: Color(0xFFFDA4AF)),
-                                    onPressed: () async {
-                                      await widget.api.deleteJson('/files/$id?permanent=true');
-                                      widget.onChanged();
-                                      await _load();
-                                    },
+                                    onPressed: () => _deleteIdsForever([id]),
                                   ),
                                 ],
                               ),

@@ -198,90 +198,97 @@ class ApiClient {
     String? parentFolderId,
     String? mimeType,
   }) async {
-    final bytes = await file.readAsBytes();
-    if (bytes.isEmpty) {
+    final stat = await file.stat();
+    final totalSize = stat.size;
+    if (totalSize <= 0) {
       throw Exception('Cannot upload empty file');
     }
     final resolvedMime = (mimeType != null && mimeType.isNotEmpty)
         ? mimeType
         : inferMimeType(file.path);
-    final sampleLen = bytes.length < 1024 * 1024 ? bytes.length : 1024 * 1024;
-    final hash = sha256.convert(bytes.sublist(0, sampleLen)).toString();
     final name = file.uri.pathSegments.isNotEmpty
         ? file.uri.pathSegments.last
         : 'upload.bin';
 
-    // Deduplicate before uploading if already stored
+    final raf = await file.open();
     try {
-      final checkRes = await getJson('/files/check-hash/$hash');
-      if (checkRes['exists'] == true) {
-        return;
+      final sampleLen = totalSize < 1024 * 1024 ? totalSize : 1024 * 1024;
+      final sampleBytes = await raf.read(sampleLen);
+      final hash = sha256.convert(sampleBytes).toString();
+
+      // Deduplicate before uploading if already stored
+      try {
+        final checkRes = await getJson('/files/check-hash/$hash');
+        if (checkRes['exists'] == true) {
+          return;
+        }
+      } catch (_) {}
+
+      final initRes = await postJson('/files/upload-init', {
+        'name': name,
+        'mime_type': resolvedMime,
+        'size_bytes': totalSize,
+        'file_hash': hash,
+        if (parentFolderId != null) 'parent_folder_id': parentFolderId,
+      });
+
+      final uploadUrl = initRes['upload_url']?.toString() ?? '';
+      if (uploadUrl.isEmpty) {
+        throw Exception('Missing upload_url from server');
       }
-    } catch (_) {
-      // Continue with upload if check-hash is unavailable
-    }
 
-    final initRes = await postJson('/files/upload-init', {
-      'name': name,
-      'mime_type': resolvedMime,
-      'size_bytes': bytes.length,
-      'file_hash': hash,
-      if (parentFolderId != null) 'parent_folder_id': parentFolderId,
-    });
+      const chunkSize = 16 * 1024 * 1024; // 16 MB streamed (256 KB aligned for Drive)
+      var offset = 0;
+      String? driveFileId;
 
-    final uploadUrl = initRes['upload_url']?.toString() ?? '';
-    if (uploadUrl.isEmpty) {
-      throw Exception('Missing upload_url from server');
-    }
+      while (offset < totalSize && driveFileId == null) {
+        final toRead = (offset + chunkSize) < totalSize
+            ? chunkSize
+            : (totalSize - offset);
+        await raf.setPosition(offset);
+        final chunk = await raf.read(toRead);
+        final end = offset + chunk.length;
 
-    const chunkSize = 4 * 1024 * 1024; // 4 MB (256 KB aligned for Drive)
-    var offset = 0;
-    String? driveFileId;
+        final putRes = await http.put(
+          Uri.parse(uploadUrl),
+          headers: {
+            'Content-Type': resolvedMime,
+            'Content-Range': 'bytes $offset-${end - 1}/$totalSize',
+          },
+          body: chunk,
+        );
 
-    while (offset < bytes.length && driveFileId == null) {
-      final end = (offset + chunkSize) < bytes.length
-          ? (offset + chunkSize)
-          : bytes.length;
-      final chunk = bytes.sublist(offset, end);
-
-      final putRes = await http.put(
-        Uri.parse(uploadUrl),
-        headers: {
-          'Content-Type': resolvedMime,
-          'Content-Range': 'bytes $offset-${end - 1}/${bytes.length}',
-        },
-        body: chunk,
-      );
-
-      if (putRes.statusCode == 308) {
-        offset = end;
-        continue;
+        if (putRes.statusCode == 308) {
+          offset = end;
+          continue;
+        }
+        if (putRes.statusCode == 200 || putRes.statusCode == 201) {
+          final driveJson = jsonDecode(putRes.body) as Map<String, dynamic>;
+          driveFileId = driveJson['id']?.toString();
+          break;
+        }
+        throw Exception('Drive upload failed (${putRes.statusCode}): ${putRes.body}');
       }
-      if (putRes.statusCode == 200 || putRes.statusCode == 201) {
-        final driveJson = jsonDecode(putRes.body) as Map<String, dynamic>;
-        driveFileId = driveJson['id']?.toString();
-        break;
+
+      if (driveFileId == null || driveFileId.isEmpty) {
+        throw Exception('Missing Drive file ID after upload');
       }
-      throw Exception('Drive upload failed (${putRes.statusCode}): ${putRes.body}');
+
+      final isPhoto =
+          resolvedMime.startsWith('image/') || resolvedMime.startsWith('video/');
+
+      await postJson('/files/upload-complete', {
+        'name': name,
+        'mime_type': resolvedMime,
+        'file_hash': hash,
+        'drive_file_id': driveFileId,
+        'is_photo': isPhoto,
+        'taken_at': stat.modified.toUtc().toIso8601String(),
+        if (parentFolderId != null) 'parent_folder_id': parentFolderId,
+      });
+    } finally {
+      await raf.close();
     }
-
-    if (driveFileId == null || driveFileId.isEmpty) {
-      throw Exception('Missing Drive file ID after upload');
-    }
-
-    final stat = await file.stat();
-    final isPhoto =
-        resolvedMime.startsWith('image/') || resolvedMime.startsWith('video/');
-
-    await postJson('/files/upload-complete', {
-      'name': name,
-      'mime_type': resolvedMime,
-      'file_hash': hash,
-      'drive_file_id': driveFileId,
-      'is_photo': isPhoto,
-      'taken_at': stat.modified.toUtc().toIso8601String(),
-      if (parentFolderId != null) 'parent_folder_id': parentFolderId,
-    });
   }
 
   String streamUrl(String fileId) => '$baseUrl/files/$fileId/stream';
