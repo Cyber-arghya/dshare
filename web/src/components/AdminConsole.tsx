@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Copy,
   CreditCard,
+  ExternalLink,
   HardDrive,
   KeyRound,
   Link2,
@@ -131,11 +132,12 @@ export function AdminConsole({
   const [modalQuotaGB, setModalQuotaGB] = useState("");
   const [modalModPoolGB, setModalModPoolGB] = useState("0");
   const [modalPhone, setModalPhone] = useState("");
+  const [modalSocialLink, setModalSocialLink] = useState("");
   const [modalNotes, setModalNotes] = useState("");
   const [modalNextPayment, setModalNextPayment] = useState("");
   const [modalBillingStatus, setModalBillingStatus] = useState("free");
   const [modalMaxGmails, setModalMaxGmails] = useState("0");
-  const [offlineDays, setOfflineDays] = useState("30");
+  const [offlineDays, setOfflineDays] = useState("");
   const [offlineAmount, setOfflineAmount] = useState("");
   const [offlineRef, setOfflineRef] = useState("");
   const [confirmState, setConfirmState] = useState<{
@@ -163,6 +165,7 @@ export function AdminConsole({
     setModalQuotaGB(String(Math.round(u.storage_quota_bytes / 1073741824)));
     setModalModPoolGB(String(Math.round((u.mod_pool_limit_bytes ?? 0) / 1073741824)));
     setModalPhone(u.contact_phone || "");
+    setModalSocialLink(u.social_link || "");
     setModalNotes(u.notes || "");
     setModalNextPayment(
       u.next_payment_at ? new Date(u.next_payment_at).toISOString().slice(0, 10) : ""
@@ -183,6 +186,9 @@ export function AdminConsole({
   const openManageModal = (u: AdminUser) => {
     setManagedUser(u);
     setModalTab("settings");
+    setOfflineDays("");
+    setOfflineAmount("");
+    setOfflineRef("");
     syncModalFields(u);
     void loadUserPayments(u.id);
   };
@@ -364,6 +370,7 @@ export function AdminConsole({
     try {
       const payload: Record<string, unknown> = {
         contact_phone: modalPhone.trim(),
+        social_link: modalSocialLink.trim(),
         notes: modalNotes.trim(),
         billing_status: modalBillingStatus,
         max_linked_gmails: Math.max(0, Number.parseInt(modalMaxGmails, 10) || 0),
@@ -415,12 +422,15 @@ export function AdminConsole({
       await apiFetch(`/admin/users/${user.id}/mark-paid`, {
         method: "POST",
         body: JSON.stringify({
-          days: Math.max(1, days),
+          days: Math.max(0, days),
           amount_bdt: Math.max(0, amountBDT),
           trx_id: trxID.trim(),
         }),
       });
-      setNotice(`Marked ${user.email} paid (+${days} days) and active.`);
+      const parts: string[] = [];
+      if (days > 0) parts.push(`+${days} days`);
+      if (amountBDT > 0) parts.push(`৳${amountBDT} Wallet`);
+      setNotice(`Applied ${parts.join(" & ")} for ${user.email}.`);
       await loadAll();
       if (managedUser?.id === user.id) {
         await loadUserPayments(user.id);
@@ -725,126 +735,135 @@ export function AdminConsole({
       {isAdmin && <AdminExportRequestsPanel />}
 
       <section className="rounded-xl border border-slate-800 bg-slate-900">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
           <div className="flex items-center gap-2">
             <UserPlus className="h-4 w-4 text-amber-400" />
             <h2 className="text-sm font-semibold text-slate-100">Invite Links &amp; Codes</h2>
           </div>
+          <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+            Auto-expires in 30 min
+          </span>
+        </div>
 
-          <form onSubmit={handleMintInvite} className="flex flex-wrap items-center gap-2">
-            {(() => {
-              const me = users.find((x) => x.id === currentAdminId);
-              const maxInviteGB = !isAdmin
-                ? me
-                  ? Math.floor(
-                      Math.max(0, (me.mod_pool_limit_bytes ?? 0) - (me.mod_pool_used_bytes ?? 0)) /
-                        1073741824
-                    )
-                  : 0
-                : stats
-                  ? Math.floor(stats.available_pool_bytes / 1073741824)
-                  : 0;
-              const inviteNum = Number(inviteQuotaGB) || 0;
-              const isInviteOver = inviteNum > maxInviteGB;
-              const gmailRem = stats?.gmail_pool_remaining ?? 0;
-              const gmailNum = Number.parseInt(inviteMaxGmails, 10) || 0;
-              const isGmailOver = isAdmin && gmailNum > gmailRem;
-              return (
-                <>
+        <form onSubmit={handleMintInvite} className="border-b border-slate-800 bg-slate-950/40 p-4">
+          {(() => {
+            const me = users.find((x) => x.id === currentAdminId);
+            const maxInviteGB = !isAdmin
+              ? me
+                ? Math.floor(
+                    Math.max(0, (me.mod_pool_limit_bytes ?? 0) - (me.mod_pool_used_bytes ?? 0)) /
+                      1073741824
+                  )
+                : 0
+              : stats
+                ? Math.floor(stats.available_pool_bytes / 1073741824)
+                : 0;
+            const inviteNum = Number(inviteQuotaGB) || 0;
+            const isInviteOver = inviteNum > maxInviteGB;
+            const gmailRem = stats?.gmail_pool_remaining ?? 0;
+            const gmailNum = Number.parseInt(inviteMaxGmails, 10) || 0;
+            const isGmailOver = isAdmin && gmailNum > gmailRem;
+            return (
+              <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-6">
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">Recipient Label</label>
                   <input
                     type="text"
                     value={inviteLabel}
                     onChange={(e) => setInviteLabel(e.target.value)}
-                    placeholder="Label (e.g. For Rahim)"
-                    className="w-32 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
+                    placeholder="e.g. For Rahim"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
                   />
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="number"
-                      min={1}
-                      value={inviteQuotaGB}
-                      onChange={(e) => setInviteQuotaGB(e.target.value)}
-                      className={`w-16 rounded border bg-slate-950 px-2 py-1 text-xs text-slate-100 ${
-                        isInviteOver ? "border-rose-500 text-rose-300" : "border-slate-700"
-                      }`}
-                    />
-                    <span className={`text-[11px] ${isInviteOver ? "text-rose-400" : "text-slate-400"}`}>
-                      GB (Max {maxInviteGB})
+                </div>
+                <div>
+                  <label className="mb-1 flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Storage Quota (GB)</span>
+                    <span className={isInviteOver ? "text-rose-400" : "text-slate-500"}>
+                      Max {maxInviteGB}
                     </span>
-                  </div>
-                  {isAdmin && (
-                    <>
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={inviteQuotaGB}
+                    onChange={(e) => setInviteQuotaGB(e.target.value)}
+                    className={`w-full rounded-lg border bg-slate-950 px-2.5 py-1.5 text-slate-100 ${
+                      isInviteOver ? "border-rose-500 text-rose-300" : "border-slate-700"
+                    }`}
+                  />
+                </div>
+                {isAdmin && (
+                  <>
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-400">Account Role</label>
                       <select
                         value={inviteRole}
                         onChange={(e) => setInviteRole(e.target.value as "user" | "moderator")}
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
-                        title="Pre-assigned Role"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
                       >
-                        <option value="user">Role: User</option>
-                        <option value="moderator">Role: Moderator</option>
+                        <option value="user">User</option>
+                        <option value="moderator">Moderator</option>
                       </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-400">Account Plan</label>
                       <select
                         value={inviteBillingStatus}
                         onChange={(e) => setInviteBillingStatus(e.target.value as "active" | "free")}
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
-                        title="Pre-assigned Account Plan"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
                       >
-                        <option value="active">Plan: Valid Days</option>
-                        <option value="free">Plan: Lifetime Free</option>
+                        <option value="active">Timed Days (Auto-Suspend)</option>
+                        <option value="free">Lifetime Free (No Expiry)</option>
                       </select>
-                      {inviteBillingStatus === "active" && (
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="number"
-                            min={1}
-                            value={inviteAccessDays}
-                            onChange={(e) => setInviteAccessDays(e.target.value)}
-                            className="w-14 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
-                            title="Valid days before payment due"
-                          />
-                          <span className="text-[11px] text-slate-400">days</span>
-                        </div>
-                      )}
-                      <div className="flex items-center gap-1" title={`Pre-assign Gmail OAuth slots (${gmailRem} free)`}>
+                    </div>
+                    {inviteBillingStatus === "active" && (
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">
+                          Access Duration (Days)
+                        </label>
                         <input
                           type="number"
-                          min={0}
-                          max={gmailRem}
-                          value={inviteMaxGmails}
-                          onChange={(e) => setInviteMaxGmails(e.target.value)}
-                          className={`w-12 rounded border bg-slate-950 px-1.5 py-1 text-xs text-slate-100 ${
-                            isGmailOver ? "border-rose-500 text-rose-300" : "border-slate-700"
-                          }`}
+                          min={1}
+                          value={inviteAccessDays}
+                          onChange={(e) => setInviteAccessDays(e.target.value)}
+                          placeholder="30"
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
                         />
-                        <span className={`text-[11px] ${isGmailOver ? "text-rose-400" : "text-slate-400"}`}>
-                          Gmails
-                        </span>
                       </div>
-                    </>
-                  )}
-                  <select
-                    value={inviteExpiryHours}
-                    onChange={(e) => setInviteExpiryHours(e.target.value)}
-                    className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
-                    title="Invite Link Expiry"
-                  >
-                    <option value="0">Link: Never expires</option>
-                    <option value="24">Link: 24h</option>
-                    <option value="168">Link: 7d</option>
-                    <option value="720">Link: 30d</option>
-                  </select>
+                    )}
+                    <div>
+                      <label className="mb-1 flex items-center justify-between text-[11px] text-slate-400">
+                        <span>Gmail OAuth Slots</span>
+                        <span className={isGmailOver ? "text-rose-400" : "text-slate-500"}>
+                          {gmailRem} free
+                        </span>
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={gmailRem}
+                        value={inviteMaxGmails}
+                        onChange={(e) => setInviteMaxGmails(e.target.value)}
+                        className={`w-full rounded-lg border bg-slate-950 px-2.5 py-1.5 text-slate-100 ${
+                          isGmailOver ? "border-rose-500 text-rose-300" : "border-slate-700"
+                        }`}
+                      />
+                    </div>
+                  </>
+                )}
+                <div className="flex items-end">
                   <button
                     type="submit"
                     disabled={isInviteOver || isGmailOver || inviteNum <= 0}
-                    className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="w-full rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Generate Invite
                   </button>
-                </>
-              );
-            })()}
-          </form>
-        </div>
+                </div>
+              </div>
+            );
+          })()}
+        </form>
 
         <div className="divide-y divide-slate-800">
           {invites.length === 0 ? (
@@ -992,6 +1011,16 @@ export function AdminConsole({
                       <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
                         Gmail: {u.linked_gmails_count ?? 0}/{u.role === "admin" ? "∞" : (u.max_linked_gmails ?? 1)}
                       </span>
+                    )}
+                    {u.social_link && /^https?:\/\//i.test(u.social_link) && (
+                      <a
+                        href={u.social_link}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300 hover:bg-sky-500/25"
+                      >
+                        <ExternalLink className="h-2.5 w-2.5" /> Social
+                      </a>
                     )}
                     {u.billing_status && u.billing_status !== "free" && (
                       <span
@@ -1584,14 +1613,42 @@ export function AdminConsole({
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-300">Next Payment Date</label>
-                  <input
-                    type="date"
-                    value={modalNextPayment}
-                    onChange={(e) => setModalNextPayment(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-                  />
+                  <label className="block font-medium text-slate-300">Social Profile (FB / Insta)</label>
+                  <div className="mt-1 flex gap-1.5">
+                    <input
+                      type="url"
+                      value={modalSocialLink}
+                      onChange={(e) => setModalSocialLink(e.target.value)}
+                      placeholder="https://facebook.com/..."
+                      className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                    />
+                    {modalSocialLink.trim() && (
+                      <a
+                        href={
+                          /^https?:\/\//i.test(modalSocialLink.trim())
+                            ? modalSocialLink.trim()
+                            : `https://${modalSocialLink.trim()}`
+                        }
+                        target="_blank"
+                        rel="noreferrer"
+                        title="Open user profile"
+                        className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-2 text-sky-300 hover:bg-sky-500/20"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    )}
+                  </div>
                 </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-300">Next Payment Date</label>
+                <input
+                  type="date"
+                  value={modalNextPayment}
+                  onChange={(e) => setModalNextPayment(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                />
               </div>
 
               <div>
@@ -1609,74 +1666,93 @@ export function AdminConsole({
                 </p>
               </div>
 
-              {isAdmin && managedUser.role !== "admin" && (
-                <div className="space-y-2.5 rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <label className="block font-semibold text-emerald-300">
-                      Offline Payment / Add Access Days
-                    </label>
-                    <span className="text-[11px] text-slate-400">
-                      Extends Next Payment Date &amp; logs manual payment
-                    </span>
+              {isAdmin && managedUser.role !== "admin" && (() => {
+                const d = Number.parseInt(offlineDays, 10) || 0;
+                const amt = Number.parseInt(offlineAmount, 10) || 0;
+                const hasAction = d > 0 || amt > 0;
+                const btnLabel = !hasAction
+                  ? "Enter Days or BDT"
+                  : d > 0 && amt > 0
+                    ? `+ Add ${d} Days & ৳${amt} Wallet`
+                    : d > 0
+                      ? `+ Add ${d} Days`
+                      : `+ Credit ৳${amt} Wallet`;
+                const confirmMsg =
+                  d > 0 && amt > 0
+                    ? `Add +${d} access days AND credit ৳${amt} BDT to ${managedUser.email}'s Wallet${offlineRef.trim() ? ` (Ref: ${offlineRef.trim()})` : ""}?`
+                    : d > 0
+                      ? `Extend access by +${d} days for ${managedUser.email}${offlineRef.trim() ? ` (Ref: ${offlineRef.trim()})` : ""}?`
+                      : `Credit ৳${amt} BDT to ${managedUser.email}'s Wallet (no access days added)${offlineRef.trim() ? ` (Ref: ${offlineRef.trim()})` : ""}?`;
+                return (
+                  <div className="space-y-2.5 rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <label className="block font-semibold text-emerald-300">
+                        Offline Payment / Credit Wallet / Access Days
+                      </label>
+                      <span className="text-[11px] text-slate-400">
+                        Fill Days, Wallet BDT, or both
+                      </span>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-3">
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">Add Days (optional)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={offlineDays}
+                          onChange={(e) => setOfflineDays(e.target.value)}
+                          placeholder="e.g. 30"
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">Add Wallet BDT (optional)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={offlineAmount}
+                          onChange={(e) => setOfflineAmount(e.target.value)}
+                          placeholder="e.g. 100"
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">Method / Reference</label>
+                        <input
+                          type="text"
+                          value={offlineRef}
+                          onChange={(e) => setOfflineRef(e.target.value)}
+                          placeholder="e.g. Cash / Hand"
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!hasAction}
+                      onClick={() => {
+                        if (!hasAction) return;
+                        setConfirmState({
+                          title: btnLabel.replace(/^\+ /, "") + "?",
+                          message: confirmMsg,
+                          confirmLabel: btnLabel.replace(/^\+ /, ""),
+                          onConfirm: () => {
+                            setConfirmState(null);
+                            void handleMarkPaid(managedUser, Math.max(0, d), Math.max(0, amt), offlineRef.trim() || "OFFLINE-CASH").then(() => {
+                              setOfflineDays("");
+                              setOfflineAmount("");
+                              setOfflineRef("");
+                            });
+                          },
+                        });
+                      }}
+                      className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {btnLabel}
+                    </button>
                   </div>
-                  <div className="grid gap-2.5 sm:grid-cols-3">
-                    <div>
-                      <label className="mb-1 block text-[11px] text-slate-400">Days to Add</label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={offlineDays}
-                        onChange={(e) => setOfflineDays(e.target.value)}
-                        placeholder="e.g. 30"
-                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-slate-400">Amount (BDT)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={offlineAmount}
-                        onChange={(e) => setOfflineAmount(e.target.value)}
-                        placeholder="e.g. 100"
-                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-slate-400">Method / Reference</label>
-                      <input
-                        type="text"
-                        value={offlineRef}
-                        onChange={(e) => setOfflineRef(e.target.value)}
-                        placeholder="e.g. Cash / Hand"
-                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
-                      />
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const d = Math.max(1, Number.parseInt(offlineDays, 10) || 30);
-                      const amt = Math.max(0, Number.parseInt(offlineAmount, 10) || 0);
-                      setConfirmState({
-                        title: "Add Offline Access Days?",
-                        message: `Add +${d} days (৳${amt} BDT${offlineRef.trim() ? `, Ref: ${offlineRef.trim()}` : ""}) to ${managedUser.email} and activate their account?`,
-                        confirmLabel: `Add +${d} Days`,
-                        onConfirm: () => {
-                          setConfirmState(null);
-                          void handleMarkPaid(managedUser, d, amt, offlineRef.trim() || "OFFLINE-CASH").then(() => {
-                            setOfflineAmount("");
-                            setOfflineRef("");
-                          });
-                        },
-                      });
-                    }}
-                    className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500"
-                  >
-                    + Add {Math.max(1, Number.parseInt(offlineDays, 10) || 30)} Days
-                  </button>
-                </div>
-              )}
+                );
+              })()}
 
               <div>
                 <label className="block font-medium text-slate-300">Admin Notes</label>

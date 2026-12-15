@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS users (
     mod_pool_used_bytes BIGINT NOT NULL DEFAULT 0 CHECK (mod_pool_used_bytes >= 0),
     invited_by UUID REFERENCES users(id) ON DELETE SET NULL,
     contact_phone VARCHAR(64),
+    social_link TEXT,
     notes TEXT,
     next_payment_at TIMESTAMP WITH TIME ZONE,
     billing_status VARCHAR(32) NOT NULL DEFAULT 'free' CHECK (billing_status IN ('free', 'active', 'grace', 'suspended_unpaid')),

@@ -34,6 +34,7 @@ export interface User {
   mod_pool_used_bytes?: number;
   invited_by_email?: string | null;
   contact_phone?: string | null;
+  social_link?: string | null;
   notes?: string | null;
   next_payment_at?: string | null;
   billing_status?: "free" | "active" | "grace" | "suspended_unpaid";

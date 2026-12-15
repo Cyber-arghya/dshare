@@ -156,11 +156,9 @@ func (h *AuthHandler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 			label = &trimmed
 		}
 	}
-	var expiresAt *time.Time
-	if req.ExpiresInHours != nil && *req.ExpiresInHours > 0 {
-		t := time.Now().UTC().Add(time.Duration(*req.ExpiresInHours) * time.Hour)
-		expiresAt = &t
-	}
+	// Every invite link auto-expires in 30 minutes for security
+	t := time.Now().UTC().Add(30 * time.Minute)
+	expiresAt := &t
 
 	callerID, _ := UserIDFromContext(r.Context())
 	callerRole := RoleFromContext(r.Context())

@@ -32,6 +32,7 @@ type updateUserRequest struct {
 	MaxLinkedGmails   *int       `json:"max_linked_gmails"`
 	ModPoolLimitBytes *int64     `json:"mod_pool_limit_bytes"`
 	ContactPhone      *string    `json:"contact_phone"`
+	SocialLink        *string    `json:"social_link"`
 	Notes             *string    `json:"notes"`
 	NextPaymentAt     *time.Time `json:"next_payment_at"`
 	BillingStatus     *string    `json:"billing_status"`
@@ -208,12 +209,19 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if req.ContactPhone != nil || req.Notes != nil || req.NextPaymentAt != nil || req.BillingStatus != nil {
+	if req.ContactPhone != nil || req.SocialLink != nil || req.Notes != nil || req.NextPaymentAt != nil || req.BillingStatus != nil {
 		if req.BillingStatus != nil && *req.BillingStatus != "free" && *req.BillingStatus != "active" {
 			writeError(w, http.StatusBadRequest, "billing_status can only be set to free or active; overdue/suspension is auto-calculated")
 			return
 		}
-		if err := h.Store.UpdateUserDetails(r.Context(), targetID, req.ContactPhone, req.Notes, req.NextPaymentAt, req.BillingStatus); err != nil {
+		if req.SocialLink != nil {
+			trimmed := strings.TrimSpace(*req.SocialLink)
+			if trimmed != "" && !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
+				trimmed = "https://" + trimmed
+			}
+			req.SocialLink = &trimmed
+		}
+		if err := h.Store.UpdateUserDetails(r.Context(), targetID, req.ContactPhone, req.SocialLink, req.Notes, req.NextPaymentAt, req.BillingStatus); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to update user details")
 			return
 		}
@@ -360,24 +368,39 @@ type markPaidRequest struct {
 	TrxID     string `json:"trx_id"`
 }
 
-// MarkUserPaid extends a user's subscription by N days (default 30) and reactivates their account.
+// MarkUserPaid extends access days and/or credits wallet balance for offline payments.
 func (h *AdminHandler) MarkUserPaid(w http.ResponseWriter, r *http.Request) {
 	targetID := chi.URLParam(r, "id")
 	var req markPaidRequest
 	_ = decodeJSON(r, &req)
 	days := req.Days
-	if days <= 0 {
-		days = 30
+	if days < 0 {
+		days = 0
 	}
-	if err := h.Store.MarkUserPaid(r.Context(), targetID, days); err != nil {
+	amt := req.AmountBDT
+	if amt < 0 {
+		amt = 0
+	}
+	if days == 0 && amt == 0 {
+		writeError(w, http.StatusBadRequest, "provide days > 0 or amount_bdt > 0")
+		return
+	}
+	if err := h.Store.CreditUserOffline(r.Context(), targetID, days, amt, strings.TrimSpace(req.TrxID)); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "user not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "failed to mark user paid")
+		writeError(w, http.StatusInternalServerError, "failed to apply offline credit")
 		return
 	}
-	_ = h.Store.RecordManualPayment(r.Context(), targetID, days, req.AmountBDT, strings.TrimSpace(req.TrxID))
+	var msgParts []string
+	if days > 0 {
+		msgParts = append(msgParts, fmt.Sprintf("+%d access days", days))
+	}
+	if amt > 0 {
+		msgParts = append(msgParts, fmt.Sprintf("৳%d BDT credited", amt))
+	}
+	_ = h.Store.NotifyUser(r.Context(), targetID, "offline_credit", "Account Credited by Admin", strings.Join(msgParts, " & ")+" applied to your account.", "open_billing", targetID)
 	h.Hub.Broadcast("payment_updated")
 	updated, _ := h.Store.GetUserByID(r.Context(), targetID)
 	writeJSON(w, http.StatusOK, updated)

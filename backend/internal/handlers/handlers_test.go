@@ -100,10 +100,13 @@ func (m *mockStore) CreateInviteFromModPool(ctx context.Context, modID, code str
 func (m *mockStore) UpdateModPoolLimit(ctx context.Context, userID string, limitBytes int64) error {
 	return nil
 }
-func (m *mockStore) UpdateUserDetails(ctx context.Context, userID string, contactPhone, notes *string, nextPaymentAt *time.Time, billingStatus *string) error {
+func (m *mockStore) UpdateUserDetails(ctx context.Context, userID string, contactPhone, socialLink, notes *string, nextPaymentAt *time.Time, billingStatus *string) error {
 	return nil
 }
 func (m *mockStore) MarkUserPaid(ctx context.Context, userID string, days int) error {
+	return nil
+}
+func (m *mockStore) CreditUserOffline(ctx context.Context, userID string, days, amountBDT int, noteTrx string) error {
 	return nil
 }
 func (m *mockStore) ProcessBillingGraceAndSuspensions(ctx context.Context) error {
