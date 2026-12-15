@@ -20,8 +20,9 @@ For full architectural context, codebase map, engineering invariants, and user m
 - **Multi-Gmail Migration & Google Takeout Importer:**
   - **Takeout `.zip` Import:** Streams ZIP64 archives directly in browser, reads `.json` `photoTakenTime` into `taken_at` without uploading `.json` clutter, and deduplicates via SHA-256 hash check.
   - **Safe Drive Link, Secondary Gmail OAuth & Export:** Browse secondary Gmail Drives, download to PC, import to **5TB Vault**, **Direct Gmail -> Gmail Transfer**, **Export My Vault to Gmail**, or **Request My Data** (urgent request to 5TB Vault Owner for a direct Drive download link) with **Pause / Resume / Stop / Delete** job controls.
-- **Multi-User Admin/Moderator Console & Setup Wizard:** First-run browser Setup Wizard, **Smart Pre-Configured Invites** (Role, Valid Days / Lifetime Free, Gmail OAuth Slots, Storage Quota), role-based **Admin / Moderator** pools with real-time **Max GB** validation, **100-Slot Gmail OAuth Pool** with zero-downtime Project Rotation, **Offline Payment / Add Access Days**, Data Export Request **Fulfill / Reject / Revoke / Delete**, global dark-mode **Confirm/Cancel** pop-ups on critical actions, Admin Notification Bell, self-service **Change Password**, and Login **Forgot Password?** reset requests.
-- **Flutter Android App (`mobile/`, `v1.0.9`):** Gallery-first mobile client with folder backup (Pause/Resume/Network recovery), **Full-Screen Gallery** (swipe, pinch-zoom, double-tap zoom), **Full Albums** (`+ New Album` photo picker, in-app album viewer, add/remove photos, rename, share, delete), Smart Share (`1` = file link, `2+` = album), Recycle Bin, **Wallet & UID Transfers**, and in-app GitHub Release auto-updates.
+- **Multi-Master Drive Pool (Expandable Beyond 5TB):** Connect multiple Master Google Drive accounts (`15 GB`, `2 TB`, `5 TB`, etc. — auto-detected) via 1-click Google OAuth reuse in **Admin -> Coupons & bKash -> Multi-Master Drive Pool**, switch the active write target anytime without breaking existing files, and see combined pool capacity.
+- **Multi-User Admin/Moderator Console & Setup Wizard:** First-run browser Setup Wizard (auto-creates `PrivateCloud_Users`), **Smart Pre-Configured Invites** (Role, Valid Days / Lifetime Free, Gmail OAuth Slots, Storage Quota), role-based **Admin / Moderator** pools with real-time **Max GB** validation, **100-Slot Gmail OAuth Pool** with zero-downtime Project Rotation, **Offline Payment / Add Access Days**, Data Export Request **Fulfill / Reject / Revoke / Delete**, global dark-mode **Confirm/Cancel** pop-ups on critical actions, Admin Notification Bell, self-service **Change Password**, and Login **Forgot Password?** reset requests.
+- **Flutter Android App (`mobile/`, `v1.0.10`):** Photos-first mobile home tab (`[Photos, Vault, Albums, Wallet]`), folder backup (Pause/Resume/Network recovery), **Full-Screen Gallery** (swipe, pinch-zoom, double-tap zoom), **Full Albums** (`+ New Album` photo picker, in-app album viewer, add/remove photos, rename, share, delete), **Copy to Folder**, Smart Share (`1` = file link, `2+` = album), Recycle Bin, **Wallet & UID Transfers**, header **Next Pay / Lifetime Free** badge, and in-app GitHub Release auto-updates.
 - **Instant Expiry Auto-Suspend, Wallet, UID Transfers, Discount Coupons & Termux:API Auto-Verifier:** Unpaid accounts auto-suspend immediately on expiry (`suspended_unpaid` users can still access **Billing** to reactivate or **Request My Data** to retrieve their files). Features a mobile-first **Subscription | Add Balance | Transfer | History** hub, unique short **UID** (`DS-1001`, ...), instant **User-to-User Wallet Transfers**, clickable header **Wallet Pill**, **Discount Coupons** (`%` or fixed BDT), 3-way bKash verification (`TrxID` + `Sender Phone` + `Sent Amount`) via Android **Termux:API** (`scripts/termux-setup.sh`), screenshot proof uploads stored in Master Drive (`_Dshare_Payment_Proofs`), and an Admin **Finance & Monitoring** tab.
 
 ## Who Can Use Dshare & What You Need
@@ -45,7 +46,7 @@ Anyone with a **Gmail account** can run their own Dshare instance for **\$0** (z
 3. *(Optional)* **Public Sharing Domain:** Connect any domain to a free **Cloudflare Tunnel** (`cloudflared`) pointing to `http://127.0.0.1:3000` (Web) and `http://127.0.0.1:8080` (Go API) inside the container.
 4. **First-Time Setup Wizard (`http://localhost:4320`):**
    - Enter **Admin Email**, **Password** (min 8 chars), and **Quota (TB)** (default `5`).
-   - Enter **Google Client ID** & **Google Client Secret** -> click **Authorize Google Drive** -> approve with your Master Gmail -> copy the full redirect URL (containing `?code=...`) from the browser address bar and paste it into **Paste redirect URL or authorization code**.
+   - Enter **Google Client ID** & **Google Client Secret** -> click **Authorize Google Drive** -> approve with your Master Gmail. Even if `http://localhost:8080/migrate/google/callback` shows *"This site can't be reached"*, copy the full URL from that tab's address bar (it contains the one-time `code=...` parameter) and paste it into **Paste redirect URL or authorization code** (the frontend extracts `code=` and the backend exchanges it for a permanent `refresh_token`).
    - Click **Complete Setup & Launch** — Dshare **automatically creates** the `PrivateCloud_Users` folder on your Master Google Drive and signs you in as Admin. Then generate **Invite Codes** in the **Admin** tab for family/friends.
 
 ## Minimum-Click Self-Host Deployment (1 Container — Windows / Ubuntu / VPS)
@@ -95,9 +96,9 @@ Everything (**PostgreSQL 16 + Go API `:4321` + Next.js `:4320` + optional Cloudf
   npm install
   npm run dev
   ```
-- **Flutter Mobile App (`mobile/`, `v1.0.9`):**
+- **Flutter Mobile App (`mobile/`, `v1.0.10`):**
   - Connects to `https://dshare-api.arghya.bond` (configurable on the Sign In screen).
-  - Download the latest APK directly from [**GitHub Releases (`v1.0.9`)**](https://github.com/Cyber-arghya/dshare/releases/tag/v1.0.9) (or GitHub **Actions -> Build Android APK**).
+  - Download the latest APK directly from [**GitHub Releases (`v1.0.10`)**](https://github.com/Cyber-arghya/dshare/releases/tag/v1.0.10) (or GitHub **Actions -> Build Android APK**).
   - Or build locally with Flutter 3.24+:
     ```bash
     cd mobile && flutter create --platforms=android . && flutter pub get && flutter build apk --release
