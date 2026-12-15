@@ -45,23 +45,37 @@ Anyone with a **Gmail account** can run their own Dshare instance for **\$0** (z
 4. *(Optional)* **Public Sharing Domain:** Connect any domain to a free **Cloudflare Tunnel** (`cloudflared`) pointing to `:3000` (Web) and `:8080` (Go API).
 5. **First-Run Setup Wizard:** Open `http://localhost:3000` -> create your Admin account -> enter your Google Client ID, Client Secret, and `PrivateCloud_Users` Folder ID -> generate **Invite Codes** in the **Admin** tab for family/friends.
 
-## Quick Self-Host Deployment (Single All-in-One Docker Container)
+## Minimum-Click Self-Host Deployment (1 Container — Windows / Ubuntu / VPS)
 
-Run the entire stack (**PostgreSQL 16 + Go API + Next.js Web**) inside **1 container** (`restart: unless-stopped`):
+Everything (**PostgreSQL 16 + Go API `:8080` + Next.js `:3000` + optional Cloudflare Tunnel**) runs inside **1 single Docker container** (`dshare`, `restart: unless-stopped`).
 
-1. Copy the environment template and set your secrets (optional for local testing):
+### For Any New User (Fresh Setup on Ubuntu / Linux VPS / Windows WSL2)
+1. Clone and enter the repository:
+   ```bash
+   git clone https://github.com/Cyber-arghya/dshare.git && cd dshare
+   ```
+2. *(Optional)* Configure `.env` for a public domain / custom secrets:
    ```bash
    cp .env.prod.example .env
    ```
-   Edit `.env` and set `POSTGRES_PASSWORD`, `JWT_SECRET` (at least 32 characters), `ALLOWED_ORIGINS`, and `NEXT_PUBLIC_API_URL`.
-
-2. Build and start the single container:
+   Set `POSTGRES_PASSWORD`, `JWT_SECRET` (32+ chars), `ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`, `API_URL`, and optional `CLOUDFLARE_TUNNEL_TOKEN`. *(For local `http://localhost:3000`, you can skip editing `.env`.)*
+3. Build and start the single container:
    ```bash
    docker compose up -d --build
    ```
-   *(For prebuilt GHCR images with separate containers, you can still use `docker compose -f docker-compose.prod.yml up -d`.)*
+4. Open `http://localhost:3000` (or your domain) to complete the **First-Time Setup Wizard** in your browser.
 
-3. Open `http://localhost:3000` (or your Cloudflare Tunnel domain) to complete the **First-Time Setup Wizard** in your browser.
+### For Owner (Restoring Existing Vault on a New PC or VPS)
+1. Clone the repo (`git clone https://github.com/Cyber-arghya/dshare.git && cd dshare`), copy your `.env` (with `JWT_SECRET`, `CLOUDFLARE_TUNNEL_TOKEN` or `CLOUDFLARED_DIR`), and start the container:
+   ```bash
+   docker compose up -d --build
+   ```
+2. Restore your latest encrypted PostgreSQL backup downloaded from **Cloudflare R2**:
+   ```bash
+   docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" dshare psql -h 127.0.0.1 -U dshare -d dshare < dshare_backup.sql
+   docker compose restart dshare
+   ```
+3. **Windows PC Boot Auto-Start:** Run [`scripts/start-dshare.ps1`](scripts/start-dshare.ps1) `-Watch` (auto-registered via Task Scheduler `DshareAutoStart`) to keep WSL2 Docker + `dshare` running 24/7 across reboots. *(On Ubuntu/VPS, Docker's `restart: unless-stopped` handles boot auto-start automatically.)*
 
 ## Local Development (Without Docker)
 - **Database:** Run [`db/schema.sql`](db/schema.sql) in PostgreSQL 16+.

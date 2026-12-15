@@ -16,11 +16,13 @@ Build a fast, secure, self-hosted **5TB Private Cloud** backed by a single maste
 ## 2. Tech Stack & Live Infrastructure
 | Layer | Technology | Details |
 | :--- | :--- | :--- |
-| **Backend API** | **Go (Golang)** + `chi/v5` + `pgx/v5` | `backend/bin/dshare-server.exe`, listens on `:8080` |
-| **Database** | **PostgreSQL** (local WSL2 `Ubuntu-24.04`) | DB `dshare` on `127.0.0.1:5432`, schema in [`db/schema.sql`](file:///c:/Users/worka/Desktop/Dshare/db/schema.sql) |
-| **Frontend Web** | **Next.js 15** (App Router, TypeScript, Tailwind CSS) | `web/`, listens on `:3000` |
+| **Runtime Container** | **Single Multi-Stage Docker Container (`dshare`)** | Runs PostgreSQL 16 + Go API (`:8080`) + Next.js Standalone (`:3000`) + optional `cloudflared` under `USER dshare` |
+| **Backend API** | **Go (Golang)** + `chi/v5` + `pgx/v5` | Built into `/app/dshare-server`, listens on `:8080` |
+| **Database** | **PostgreSQL 16** (persisted in `dshare_pgdata` volume) | DB `dshare` on `127.0.0.1:5432`, schema in [`db/schema.sql`](file:///c:/Users/worka/Desktop/Dshare/db/schema.sql) |
+| **Frontend Web** | **Next.js 15** (App Router, TypeScript, Tailwind CSS) | Standalone `node server.js`, listens on `:3000` |
 | **Storage Engine** | **Google Drive API v3** | Single 5TB Master Drive (`PrivateCloud_Users` root folder) |
-| **Public Tunnel** | **Cloudflare Tunnel** (`cloudflared`, tunnel `dshare`) | `cloud.arghya.bond` -> `:3000`, `dshare-api.arghya.bond` -> `:8080` |
+| **Public Tunnel** | **Cloudflare Tunnel** (`cloudflared` inside container) | `cloud.arghya.bond` -> `:3000`, `dshare-api.arghya.bond` -> `:8080` |
+| **Boot & Backup** | **Windows `DshareAutoStart`** + **Cloudflare R2** | [`scripts/start-dshare.ps1`](file:///c:/Users/worka/Desktop/Dshare/scripts/start-dshare.ps1) + [`scripts/backup-to-r2.ps1`](file:///c:/Users/worka/Desktop/Dshare/scripts/backup-to-r2.ps1) |
 | **Repo** | GitHub (`Cyber-arghya/dshare`, branch `main`) | Clean working tree maintained after every task |
 
 ---
@@ -150,15 +152,13 @@ Build a fast, secure, self-hosted **5TB Private Cloud** backed by a single maste
 
 ---
 
-## 7. Local Runtime & Deployment Checklist
-Four services keep the local dev/tunnel environment running:
-1. **PostgreSQL (WSL2 Ubuntu-24.04):** `service postgresql start` (`:5432`)
-2. **Go Backend:** `cd backend; .\bin\dshare-server.exe` (`:8080`, health: `GET /health`)
-3. **Next.js Frontend:** `cd web; npm run dev` (`:3000`)
-4. **Cloudflare Tunnel:** `cloudflared tunnel --config "C:\Users\worka\.cloudflared\dshare-config.yml" run dshare`
+## 7. Minimum-Click Deployment & Runtime Checklist
+The entire production stack runs in **1 single Docker container (`dshare`)** defined by [`Dockerfile`](file:///c:/Users/worka/Desktop/Dshare/Dockerfile), [`scripts/docker-entrypoint.sh`](file:///c:/Users/worka/Desktop/Dshare/scripts/docker-entrypoint.sh), and [`docker-compose.yml`](file:///c:/Users/worka/Desktop/Dshare/docker-compose.yml):
+1. **Fresh PC / Ubuntu / VPS:** `git clone https://github.com/Cyber-arghya/dshare.git && cd dshare && docker compose up -d --build`
+2. **Owner Restore (from Cloudflare R2 backup):** Start the container, restore SQL (`docker exec -i dshare psql -h 127.0.0.1 -U dshare -d dshare < dshare_backup.sql`), and `docker compose restart dshare`.
+3. **Windows Auto-Start:** `DshareAutoStart` scheduled task runs [`scripts/start-dshare.ps1`](file:///c:/Users/worka/Desktop/Dshare/scripts/start-dshare.ps1) `-Watch` at logon to keep WSL2 Docker + `dshare` running 24/7.
 
 ---
 
 ## 8. Future Roadmap
-- **Always-On Deployment:** Move Go backend + PostgreSQL + Next.js (via Docker multi-stage Compose) onto the headless Ubuntu laptop or VPS.
 - **Flutter Mobile App:** Native Android/iOS client connecting to the same Go API (`dshare-api.arghya.bond`) for automatic background camera-roll sync, offline queue, and native gallery saving.
