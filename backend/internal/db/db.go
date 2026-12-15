@@ -151,15 +151,19 @@ func normalizeBDPhone(p string) string {
 
 // InviteRecord represents an invite code and its usage metadata.
 type InviteRecord struct {
-	Code               string     `json:"code"`
-	Label              *string    `json:"label,omitempty"`
-	AssignedQuotaBytes int64      `json:"assigned_quota_bytes"`
-	IsUsed             bool       `json:"is_used"`
-	UsedBy             *string    `json:"used_by,omitempty"`
-	UsedByEmail        *string    `json:"used_by_email,omitempty"`
-	CreatedBy          *string    `json:"created_by,omitempty"`
-	ExpiresAt          *time.Time `json:"expires_at,omitempty"`
-	CreatedAt          time.Time  `json:"created_at"`
+	Code                  string     `json:"code"`
+	Label                 *string    `json:"label,omitempty"`
+	AssignedQuotaBytes    int64      `json:"assigned_quota_bytes"`
+	AssignedRole          string     `json:"assigned_role"`
+	AssignedBillingStatus string     `json:"assigned_billing_status"`
+	AssignedAccessDays    int        `json:"assigned_access_days"`
+	AssignedMaxGmails     int        `json:"assigned_max_gmails"`
+	IsUsed                bool       `json:"is_used"`
+	UsedBy                *string    `json:"used_by,omitempty"`
+	UsedByEmail           *string    `json:"used_by_email,omitempty"`
+	CreatedBy             *string    `json:"created_by,omitempty"`
+	ExpiresAt             *time.Time `json:"expires_at,omitempty"`
+	CreatedAt             time.Time  `json:"created_at"`
 }
 
 // SystemStats summarizes storage and tenant counts for the admin console.
@@ -322,6 +326,7 @@ type Store interface {
 	GetSetting(ctx context.Context, key string) (string, error)
 	SetSetting(ctx context.Context, key, value string) error
 	CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time, createdBy *string) error
+	CreateInviteWithOptions(ctx context.Context, inv InviteRecord) error
 	CreateInviteFromModPool(ctx context.Context, modID, code string, quotaBytes int64, label *string, expiresAt *time.Time) error
 	ListInvites(ctx context.Context, createdByFilter *string) ([]InviteRecord, error)
 	DeleteInvite(ctx context.Context, code string, modIDFilter *string) error
@@ -453,9 +458,34 @@ func (s *PgStore) Close() {
 }
 
 func (s *PgStore) CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time, createdBy *string) error {
+	return s.CreateInviteWithOptions(ctx, InviteRecord{
+		Code:                  code,
+		Label:                 label,
+		AssignedQuotaBytes:    quotaBytes,
+		AssignedRole:          "user",
+		AssignedBillingStatus: "active",
+		AssignedAccessDays:    30,
+		AssignedMaxGmails:     0,
+		ExpiresAt:             expiresAt,
+		CreatedBy:             createdBy,
+	})
+}
+
+func (s *PgStore) CreateInviteWithOptions(ctx context.Context, inv InviteRecord) error {
+	if inv.AssignedRole == "" {
+		inv.AssignedRole = "user"
+	}
+	if inv.AssignedBillingStatus == "" {
+		inv.AssignedBillingStatus = "active"
+	}
+	if inv.AssignedAccessDays <= 0 && inv.AssignedBillingStatus != "free" {
+		inv.AssignedAccessDays = 30
+	}
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO invites (code, assigned_quota_bytes, label, expires_at, created_by) VALUES ($1, $2, $3, $4, $5)`,
-		code, quotaBytes, label, expiresAt, createdBy,
+		`INSERT INTO invites (code, assigned_quota_bytes, label, expires_at, created_by, assigned_role, assigned_billing_status, assigned_access_days, assigned_max_gmails)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		inv.Code, inv.AssignedQuotaBytes, inv.Label, inv.ExpiresAt, inv.CreatedBy,
+		inv.AssignedRole, inv.AssignedBillingStatus, inv.AssignedAccessDays, inv.AssignedMaxGmails,
 	)
 	return err
 }
@@ -508,13 +538,15 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 	defer tx.Rollback(ctx)
 
 	var quotaBytes int64
+	var assignedRole, assignedBillingStatus string
+	var assignedAccessDays, assignedMaxGmails int
 	var isUsed bool
 	var expiresAt *time.Time
 	var createdBy *string
 	err = tx.QueryRow(ctx,
-		`SELECT assigned_quota_bytes, is_used, expires_at, created_by FROM invites WHERE code = $1 FOR UPDATE`,
+		`SELECT assigned_quota_bytes, assigned_role, assigned_billing_status, assigned_access_days, assigned_max_gmails, is_used, expires_at, created_by FROM invites WHERE code = $1 FOR UPDATE`,
 		inviteCode,
-	).Scan(&quotaBytes, &isUsed, &expiresAt, &createdBy)
+	).Scan(&quotaBytes, &assignedRole, &assignedBillingStatus, &assignedAccessDays, &assignedMaxGmails, &isUsed, &expiresAt, &createdBy)
 	if errors.Is(err, pgx.ErrNoRows) || isUsed {
 		return nil, ErrInvalidInvite
 	}
@@ -554,12 +586,32 @@ func (s *PgStore) RegisterWithInvite(ctx context.Context, email, passwordHash, i
 		}
 	}
 
+	if assignedRole != "moderator" {
+		assignedRole = "user"
+	}
+	if assignedBillingStatus != "free" {
+		assignedBillingStatus = "active"
+		if assignedAccessDays <= 0 {
+			assignedAccessDays = 30
+		}
+	}
+	canOAuth := assignedMaxGmails > 0
+	var nextPayAt *time.Time
+	if assignedBillingStatus != "free" {
+		t := time.Now().UTC().Add(time.Duration(assignedAccessDays) * 24 * time.Hour)
+		nextPayAt = &t
+	}
+	var modPool int64
+	if assignedRole == "moderator" {
+		modPool = 536870912000 // 500GB default moderator pool
+	}
+
 	var u User
 	err = tx.QueryRow(ctx,
-		`INSERT INTO users (email, password_hash, role, drive_root_folder_id, storage_quota_bytes, invited_by, billing_status, next_payment_at)
-		 VALUES ($1, $2, 'user', $3, $4, $5, 'active', TIMEZONE('utc', NOW()) + INTERVAL '30 days')
+		`INSERT INTO users (email, password_hash, role, can_oauth_migrate, max_linked_gmails, mod_pool_limit_bytes, drive_root_folder_id, storage_quota_bytes, invited_by, billing_status, next_payment_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		 RETURNING id, uid_code, email, password_hash, role, is_active, can_oauth_migrate, max_linked_gmails, 0, drive_root_folder_id, storage_quota_bytes, storage_used_bytes, mod_pool_limit_bytes, mod_pool_used_bytes, invited_by, contact_phone, notes, next_payment_at, billing_status, wallet_balance_bdt, lifetime_paid_bdt, created_at`,
-		email, passwordHash, driveRootFolderID, quotaBytes, createdBy,
+		email, passwordHash, assignedRole, canOAuth, assignedMaxGmails, modPool, driveRootFolderID, quotaBytes, createdBy, assignedBillingStatus, nextPayAt,
 	).Scan(&u.ID, &u.UIDCode, &u.Email, &u.PasswordHash, &u.Role, &u.IsActive, &u.CanOAuthMigrate, &u.MaxLinkedGmails, &u.LinkedGmailsCount, &u.DriveRootFolderID, &u.StorageQuotaBytes, &u.StorageUsedBytes, &u.ModPoolLimitBytes, &u.ModPoolUsedBytes, &u.InvitedBy, &u.ContactPhone, &u.Notes, &u.NextPaymentAt, &u.BillingStatus, &u.WalletBalanceBDT, &u.LifetimePaidBDT, &u.CreatedAt)
 	if err != nil {
 		return nil, err
@@ -700,7 +752,7 @@ func (s *PgStore) ListInvites(ctx context.Context, createdByFilter *string) ([]I
 	var err error
 	if createdByFilter != nil {
 		rows, err = s.pool.Query(ctx,
-			`SELECT i.code, i.label, i.assigned_quota_bytes, i.is_used, i.used_by, u.email, i.created_by, i.expires_at, i.created_at
+			`SELECT i.code, i.label, i.assigned_quota_bytes, i.assigned_role, i.assigned_billing_status, i.assigned_access_days, i.assigned_max_gmails, i.is_used, i.used_by, u.email, i.created_by, i.expires_at, i.created_at
 			 FROM invites i
 			 LEFT JOIN users u ON u.id = i.used_by
 			 WHERE i.is_used = FALSE AND i.created_by = $1 AND (i.expires_at IS NULL OR i.expires_at > TIMEZONE('utc', NOW()))
@@ -709,7 +761,7 @@ func (s *PgStore) ListInvites(ctx context.Context, createdByFilter *string) ([]I
 		)
 	} else {
 		rows, err = s.pool.Query(ctx,
-			`SELECT i.code, i.label, i.assigned_quota_bytes, i.is_used, i.used_by, u.email, i.created_by, i.expires_at, i.created_at
+			`SELECT i.code, i.label, i.assigned_quota_bytes, i.assigned_role, i.assigned_billing_status, i.assigned_access_days, i.assigned_max_gmails, i.is_used, i.used_by, u.email, i.created_by, i.expires_at, i.created_at
 			 FROM invites i
 			 LEFT JOIN users u ON u.id = i.used_by
 			 WHERE i.is_used = FALSE AND (i.expires_at IS NULL OR i.expires_at > TIMEZONE('utc', NOW()))
@@ -724,7 +776,7 @@ func (s *PgStore) ListInvites(ctx context.Context, createdByFilter *string) ([]I
 	var invites []InviteRecord
 	for rows.Next() {
 		var inv InviteRecord
-		if err := rows.Scan(&inv.Code, &inv.Label, &inv.AssignedQuotaBytes, &inv.IsUsed, &inv.UsedBy, &inv.UsedByEmail, &inv.CreatedBy, &inv.ExpiresAt, &inv.CreatedAt); err != nil {
+		if err := rows.Scan(&inv.Code, &inv.Label, &inv.AssignedQuotaBytes, &inv.AssignedRole, &inv.AssignedBillingStatus, &inv.AssignedAccessDays, &inv.AssignedMaxGmails, &inv.IsUsed, &inv.UsedBy, &inv.UsedByEmail, &inv.CreatedBy, &inv.ExpiresAt, &inv.CreatedAt); err != nil {
 			return nil, err
 		}
 		invites = append(invites, inv)

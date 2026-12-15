@@ -67,6 +67,10 @@ interface InviteItem {
   code: string;
   label?: string | null;
   assigned_quota_bytes: number;
+  assigned_role?: string;
+  assigned_billing_status?: string;
+  assigned_access_days?: number;
+  assigned_max_gmails?: number;
   is_used: boolean;
   used_by_email?: string;
   expires_at?: string | null;
@@ -110,6 +114,10 @@ export function AdminConsole({
   const [inviteQuotaGB, setInviteQuotaGB] = useState("500");
   const [inviteLabel, setInviteLabel] = useState("");
   const [inviteExpiryHours, setInviteExpiryHours] = useState("0");
+  const [inviteRole, setInviteRole] = useState<"user" | "moderator">("user");
+  const [inviteBillingStatus, setInviteBillingStatus] = useState<"active" | "free">("active");
+  const [inviteAccessDays, setInviteAccessDays] = useState("30");
+  const [inviteMaxGmails, setInviteMaxGmails] = useState("0");
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [resetCopiedId, setResetCopiedId] = useState<string | null>(null);
   const [userSearch, setUserSearch] = useState("");
@@ -240,6 +248,8 @@ export function AdminConsole({
     setError(null);
     const gb = Number(inviteQuotaGB) || 500;
     const hours = Number(inviteExpiryHours) || 0;
+    const days = inviteBillingStatus === "free" ? 0 : Math.max(1, Number(inviteAccessDays) || 30);
+    const maxGmails = Math.max(0, Number.parseInt(inviteMaxGmails, 10) || 0);
     try {
       await apiFetch("/admin/invites", {
         method: "POST",
@@ -247,9 +257,18 @@ export function AdminConsole({
           quota_bytes: gb * 1024 * 1024 * 1024,
           label: inviteLabel.trim() || undefined,
           expires_in_hours: hours > 0 ? hours : undefined,
+          ...(isAdmin
+            ? {
+                role: inviteRole,
+                billing_status: inviteBillingStatus,
+                access_days: days,
+                max_gmails: maxGmails,
+              }
+            : {}),
         }),
       });
       setInviteLabel("");
+      setInviteMaxGmails("0");
       await loadAll();
     } catch (err) {
       setError((err as Error).message);
@@ -702,6 +721,196 @@ export function AdminConsole({
         </div>
       )}
 
+      {/* Top Priority: Data Export Requests & Smart Invite Links */}
+      {isAdmin && <AdminExportRequestsPanel />}
+
+      <section className="rounded-xl border border-slate-800 bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <UserPlus className="h-4 w-4 text-amber-400" />
+            <h2 className="text-sm font-semibold text-slate-100">Invite Links &amp; Codes</h2>
+          </div>
+
+          <form onSubmit={handleMintInvite} className="flex flex-wrap items-center gap-2">
+            {(() => {
+              const me = users.find((x) => x.id === currentAdminId);
+              const maxInviteGB = !isAdmin
+                ? me
+                  ? Math.floor(
+                      Math.max(0, (me.mod_pool_limit_bytes ?? 0) - (me.mod_pool_used_bytes ?? 0)) /
+                        1073741824
+                    )
+                  : 0
+                : stats
+                  ? Math.floor(stats.available_pool_bytes / 1073741824)
+                  : 0;
+              const inviteNum = Number(inviteQuotaGB) || 0;
+              const isInviteOver = inviteNum > maxInviteGB;
+              const gmailRem = stats?.gmail_pool_remaining ?? 0;
+              const gmailNum = Number.parseInt(inviteMaxGmails, 10) || 0;
+              const isGmailOver = isAdmin && gmailNum > gmailRem;
+              return (
+                <>
+                  <input
+                    type="text"
+                    value={inviteLabel}
+                    onChange={(e) => setInviteLabel(e.target.value)}
+                    placeholder="Label (e.g. For Rahim)"
+                    className="w-32 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
+                  />
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={1}
+                      value={inviteQuotaGB}
+                      onChange={(e) => setInviteQuotaGB(e.target.value)}
+                      className={`w-16 rounded border bg-slate-950 px-2 py-1 text-xs text-slate-100 ${
+                        isInviteOver ? "border-rose-500 text-rose-300" : "border-slate-700"
+                      }`}
+                    />
+                    <span className={`text-[11px] ${isInviteOver ? "text-rose-400" : "text-slate-400"}`}>
+                      GB (Max {maxInviteGB})
+                    </span>
+                  </div>
+                  {isAdmin && (
+                    <>
+                      <select
+                        value={inviteRole}
+                        onChange={(e) => setInviteRole(e.target.value as "user" | "moderator")}
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+                        title="Pre-assigned Role"
+                      >
+                        <option value="user">Role: User</option>
+                        <option value="moderator">Role: Moderator</option>
+                      </select>
+                      <select
+                        value={inviteBillingStatus}
+                        onChange={(e) => setInviteBillingStatus(e.target.value as "active" | "free")}
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+                        title="Pre-assigned Account Plan"
+                      >
+                        <option value="active">Plan: Valid Days</option>
+                        <option value="free">Plan: Lifetime Free</option>
+                      </select>
+                      {inviteBillingStatus === "active" && (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={1}
+                            value={inviteAccessDays}
+                            onChange={(e) => setInviteAccessDays(e.target.value)}
+                            className="w-14 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
+                            title="Valid days before payment due"
+                          />
+                          <span className="text-[11px] text-slate-400">days</span>
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1" title={`Pre-assign Gmail OAuth slots (${gmailRem} free)`}>
+                        <input
+                          type="number"
+                          min={0}
+                          max={gmailRem}
+                          value={inviteMaxGmails}
+                          onChange={(e) => setInviteMaxGmails(e.target.value)}
+                          className={`w-12 rounded border bg-slate-950 px-1.5 py-1 text-xs text-slate-100 ${
+                            isGmailOver ? "border-rose-500 text-rose-300" : "border-slate-700"
+                          }`}
+                        />
+                        <span className={`text-[11px] ${isGmailOver ? "text-rose-400" : "text-slate-400"}`}>
+                          Gmails
+                        </span>
+                      </div>
+                    </>
+                  )}
+                  <select
+                    value={inviteExpiryHours}
+                    onChange={(e) => setInviteExpiryHours(e.target.value)}
+                    className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+                    title="Invite Link Expiry"
+                  >
+                    <option value="0">Link: Never expires</option>
+                    <option value="24">Link: 24h</option>
+                    <option value="168">Link: 7d</option>
+                    <option value="720">Link: 30d</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={isInviteOver || isGmailOver || inviteNum <= 0}
+                    className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Generate Invite
+                  </button>
+                </>
+              );
+            })()}
+          </form>
+        </div>
+
+        <div className="divide-y divide-slate-800">
+          {invites.length === 0 ? (
+            <p className="p-4 text-center text-xs text-slate-500">No active invites.</p>
+          ) : (
+            invites.map((inv) => (
+              <div
+                key={inv.code}
+                className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="rounded bg-slate-950 px-2 py-1 text-sky-300">{inv.code}</code>
+                  {inv.label && (
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200">
+                      {inv.label}
+                    </span>
+                  )}
+                  <span className="text-slate-400">{formatBytes(inv.assigned_quota_bytes)}</span>
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">
+                    {inv.assigned_role || "user"}
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                      inv.assigned_billing_status === "free"
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : "bg-sky-500/15 text-sky-300"
+                    }`}
+                  >
+                    {inv.assigned_billing_status === "free"
+                      ? "Lifetime Free"
+                      : `${inv.assigned_access_days || 30}d Valid`}
+                  </span>
+                  {(inv.assigned_max_gmails ?? 0) > 0 && (
+                    <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
+                      {inv.assigned_max_gmails} Gmail
+                    </span>
+                  )}
+                  {inv.expires_at && (
+                    <span className="text-amber-300">
+                      Link exp {new Date(inv.expires_at).toLocaleDateString()}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyInviteLink(inv.code)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-slate-200 hover:bg-slate-800"
+                  >
+                    <Copy className="h-3 w-3" />
+                    {copiedCode === inv.code ? "Link Copied!" : "Copy Invite Link"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRevokeInvite(inv.code)}
+                    className="rounded border border-slate-700 px-2 py-1 text-rose-400 hover:bg-slate-800"
+                  >
+                    Revoke
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+
       {/* Compact User Management Table */}
       <section className="rounded-xl border border-slate-800 bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
@@ -859,121 +1068,6 @@ export function AdminConsole({
         </div>
       </section>
 
-      {/* Invite Codes */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
-          <div className="flex items-center gap-2">
-            <UserPlus className="h-4 w-4 text-amber-400" />
-            <h2 className="text-sm font-semibold text-slate-100">Invite Links & Codes</h2>
-          </div>
-
-          <form onSubmit={handleMintInvite} className="flex flex-wrap items-center gap-2">
-            {(() => {
-              const me = users.find((x) => x.id === currentAdminId);
-              const maxInviteGB = !isAdmin
-                ? me
-                  ? Math.floor(
-                      Math.max(0, (me.mod_pool_limit_bytes ?? 0) - (me.mod_pool_used_bytes ?? 0)) /
-                        1073741824
-                    )
-                  : 0
-                : stats
-                  ? Math.floor(stats.available_pool_bytes / 1073741824)
-                  : 0;
-              const inviteNum = Number(inviteQuotaGB) || 0;
-              const isInviteOver = inviteNum > maxInviteGB;
-              return (
-                <>
-                  <input
-                    type="text"
-                    value={inviteLabel}
-                    onChange={(e) => setInviteLabel(e.target.value)}
-                    placeholder="Label (e.g. For Rahim)"
-                    className="w-36 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
-                  />
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="number"
-                      min={1}
-                      value={inviteQuotaGB}
-                      onChange={(e) => setInviteQuotaGB(e.target.value)}
-                      className={`w-20 rounded border bg-slate-950 px-2 py-1 text-xs text-slate-100 ${
-                        isInviteOver ? "border-rose-500 text-rose-300" : "border-slate-700"
-                      }`}
-                    />
-                    <span className={`text-xs ${isInviteOver ? "text-rose-400" : "text-slate-400"}`}>
-                      GB (Max: {maxInviteGB})
-                    </span>
-                  </div>
-                  <select
-                    value={inviteExpiryHours}
-                    onChange={(e) => setInviteExpiryHours(e.target.value)}
-                    className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
-                  >
-                    <option value="0">Never expires</option>
-                    <option value="24">Expires in 24h</option>
-                    <option value="168">Expires in 7d</option>
-                    <option value="720">Expires in 30d</option>
-                  </select>
-                  <button
-                    type="submit"
-                    disabled={isInviteOver || inviteNum <= 0}
-                    className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Generate Invite
-                  </button>
-                </>
-              );
-            })()}
-          </form>
-        </div>
-
-        <div className="divide-y divide-slate-800">
-          {invites.length === 0 ? (
-            <p className="p-6 text-center text-xs text-slate-500">No active invites.</p>
-          ) : (
-            invites.map((inv) => (
-              <div
-                key={inv.code}
-                className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <code className="rounded bg-slate-950 px-2 py-1 text-sky-300">{inv.code}</code>
-                  {inv.label && (
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200">
-                      {inv.label}
-                    </span>
-                  )}
-                  <span className="text-slate-400">{formatBytes(inv.assigned_quota_bytes)}</span>
-                  {inv.expires_at && (
-                    <span className="text-amber-300">
-                      Expires {new Date(inv.expires_at).toLocaleDateString()}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyInviteLink(inv.code)}
-                    className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-slate-200 hover:bg-slate-800"
-                  >
-                    <Copy className="h-3 w-3" />
-                    {copiedCode === inv.code ? "Link Copied!" : "Copy Invite Link"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleRevokeInvite(inv.code)}
-                    className="rounded border border-slate-700 px-2 py-1 text-rose-400 hover:bg-slate-800"
-                  >
-                    Revoke
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </section>
-
       {/* Pending bKash Approvals (Admin only — shown in Users tab only when pending > 0) */}
       {isAdmin && pendingPayments.length > 0 && (
         <section className="rounded-xl border border-slate-800 bg-slate-900">
@@ -1097,7 +1191,6 @@ export function AdminConsole({
       )}
 
       {/* Close Users & Invites branch */}
-      {isAdmin && <AdminExportRequestsPanel />}
       </>
       ) : null}
 

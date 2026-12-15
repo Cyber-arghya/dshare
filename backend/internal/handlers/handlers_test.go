@@ -91,6 +91,9 @@ func (m *mockStore) GetSystemStats(ctx context.Context) (*db.SystemStats, error)
 func (m *mockStore) CreateInvite(ctx context.Context, code string, quotaBytes int64, label *string, expiresAt *time.Time, createdBy *string) error {
 	return nil
 }
+func (m *mockStore) CreateInviteWithOptions(ctx context.Context, inv db.InviteRecord) error {
+	return nil
+}
 func (m *mockStore) CreateInviteFromModPool(ctx context.Context, modID, code string, quotaBytes int64, label *string, expiresAt *time.Time) error {
 	return nil
 }

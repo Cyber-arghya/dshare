@@ -36,6 +36,10 @@ type createInviteRequest struct {
 	QuotaBytes     int64   `json:"quota_bytes"`
 	Label          *string `json:"label"`
 	ExpiresInHours *int    `json:"expires_in_hours"`
+	Role           string  `json:"role"`
+	BillingStatus  string  `json:"billing_status"`
+	AccessDays     int     `json:"access_days"`
+	MaxGmails      int     `json:"max_gmails"`
 }
 
 type registerRequest struct {
@@ -172,7 +176,43 @@ func (h *AuthHandler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		if err := h.Store.CreateInvite(r.Context(), code, req.QuotaBytes, label, expiresAt, &callerID); err != nil {
+		role := strings.TrimSpace(req.Role)
+		if role != "moderator" {
+			role = "user"
+		}
+		billing := strings.TrimSpace(req.BillingStatus)
+		if billing != "free" {
+			billing = "active"
+		}
+		days := req.AccessDays
+		if billing == "free" {
+			days = 0
+		} else if days <= 0 {
+			days = 30
+		}
+		maxGmails := req.MaxGmails
+		if maxGmails < 0 {
+			maxGmails = 0
+		}
+		if maxGmails > 0 {
+			if stats, sErr := h.Store.GetSystemStats(r.Context()); sErr == nil && stats.GmailPoolCap > 0 {
+				if maxGmails > stats.GmailPoolRemaining {
+					writeError(w, http.StatusBadRequest, "assigned Gmail slots exceed available 100-user OAuth pool")
+					return
+				}
+			}
+		}
+		if err := h.Store.CreateInviteWithOptions(r.Context(), db.InviteRecord{
+			Code:                  code,
+			Label:                 label,
+			AssignedQuotaBytes:    req.QuotaBytes,
+			AssignedRole:          role,
+			AssignedBillingStatus: billing,
+			AssignedAccessDays:    days,
+			AssignedMaxGmails:     maxGmails,
+			ExpiresAt:             expiresAt,
+			CreatedBy:             &callerID,
+		}); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to persist invite")
 			return
 		}
