@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../services/api_client.dart';
 import '../services/folder_backup_service.dart';
+import '../widgets/file_actions.dart';
 import 'full_screen_gallery.dart';
 
 class PhotosTab extends StatefulWidget {
@@ -25,6 +26,7 @@ class _PhotosTabState extends State<PhotosTab> {
   final _backupService = FolderBackupService();
   BackupController? _backupCtrl;
   List<dynamic> _photos = [];
+  final Set<String> _selectedIds = {};
   List<String> _selectedFolders = [];
   bool _autoBackupEnabled = false;
   bool _loading = true;
@@ -383,6 +385,48 @@ class _PhotosTabState extends State<PhotosTab> {
                 ],
               ),
             ),
+            if (_selectedIds.isNotEmpty)
+              FileActionBar(
+                selectedCount: _selectedIds.length,
+                totalCount: _photos.length,
+                showAlbum: true,
+                onSelectAll: () {
+                  setState(() {
+                    if (_selectedIds.length == _photos.length) {
+                      _selectedIds.clear();
+                    } else {
+                      _selectedIds.addAll(_photos.map((p) => p['id'].toString()));
+                    }
+                  });
+                },
+                onCreateAlbum: () => FileActionsHelper.createAlbumDialog(
+                  context,
+                  widget.api,
+                  _selectedIds.toList(),
+                  () => setState(() => _selectedIds.clear()),
+                ),
+                onStarSelected: () => FileActionsHelper.bulkStar(
+                  context,
+                  widget.api,
+                  _selectedIds.toList(),
+                  true,
+                  () {
+                    setState(() => _selectedIds.clear());
+                    _load();
+                  },
+                ),
+                onDeleteSelected: () => FileActionsHelper.bulkMoveToBin(
+                  context,
+                  widget.api,
+                  _selectedIds.toList(),
+                  () {
+                    setState(() => _selectedIds.clear());
+                    widget.onProfileChanged();
+                    _load();
+                  },
+                ),
+                onClear: () => setState(() => _selectedIds.clear()),
+              ),
             if (_statusMsg != null)
               Container(
                 width: double.infinity,
@@ -447,31 +491,76 @@ class _PhotosTabState extends State<PhotosTab> {
                           itemBuilder: (_, idx) {
                             final item = _photos[idx] as Map<String, dynamic>;
                             final id = item['id'].toString();
+                            final isSelected = _selectedIds.contains(id);
                             return GestureDetector(
-                              onTap: () => Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => FullScreenGallery(
-                                    api: widget.api,
-                                    items: _photos.cast<Map<String, dynamic>>(),
-                                    initialIndex: idx,
+                              onLongPress: () => setState(() {
+                                if (isSelected) {
+                                  _selectedIds.remove(id);
+                                } else {
+                                  _selectedIds.add(id);
+                                }
+                              }),
+                              onTap: () {
+                                if (_selectedIds.isNotEmpty) {
+                                  setState(() {
+                                    if (isSelected) {
+                                      _selectedIds.remove(id);
+                                    } else {
+                                      _selectedIds.add(id);
+                                    }
+                                  });
+                                  return;
+                                }
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => FullScreenGallery(
+                                      api: widget.api,
+                                      items: _photos.cast<Map<String, dynamic>>(),
+                                      initialIndex: idx,
+                                    ),
                                   ),
-                                ),
-                              ),
-                              child: Image.network(
-                                widget.api.thumbUrl(id),
-                                headers: authHeaders,
-                                cacheWidth: 360,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => Image.network(
-                                  widget.api.streamUrl(id),
-                                  headers: authHeaders,
-                                  cacheWidth: 360,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => Container(
-                                    color: const Color(0xFF0F172A),
-                                    child: const Icon(Icons.image, color: Color(0xFF475569)),
+                                );
+                              },
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  Container(
+                                    decoration: isSelected
+                                        ? BoxDecoration(
+                                            border: Border.all(
+                                              color: const Color(0xFF38BDF8),
+                                              width: 2.5,
+                                            ),
+                                          )
+                                        : null,
+                                    child: Image.network(
+                                      widget.api.thumbUrl(id),
+                                      headers: authHeaders,
+                                      cacheWidth: 360,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, __, ___) => Image.network(
+                                        widget.api.streamUrl(id),
+                                        headers: authHeaders,
+                                        cacheWidth: 360,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) => Container(
+                                          color: const Color(0xFF0F172A),
+                                          child: const Icon(Icons.image, color: Color(0xFF475569)),
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                ),
+                                  if (_selectedIds.isNotEmpty)
+                                    Positioned(
+                                      top: 4,
+                                      left: 4,
+                                      child: Icon(
+                                        isSelected ? Icons.check_circle : Icons.radio_button_unchecked,
+                                        color: isSelected ? const Color(0xFF38BDF8) : Colors.white70,
+                                        size: 20,
+                                      ),
+                                    ),
+                                ],
                               ),
                             );
                           },

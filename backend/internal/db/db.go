@@ -2127,17 +2127,46 @@ func (s *PgStore) ApprovePayment(ctx context.Context, paymentID, adminEmail stri
 }
 
 func (s *PgStore) RejectPayment(ctx context.Context, paymentID string) error {
-	tag, err := s.pool.Exec(ctx,
-		`UPDATE payments SET status = 'rejected' WHERE id = $1 AND status = 'pending'`,
-		paymentID,
-	)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var userID, purpose, status string
+	var amountBDT int
+	err = tx.QueryRow(
+		ctx,
+		`SELECT user_id, amount_bdt, purpose, status FROM payments WHERE id = $1 FOR UPDATE`,
+		paymentID,
+	).Scan(&userID, &amountBDT, &purpose, &status)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if status == "rejected" {
 		return ErrNotFound
 	}
-	return nil
+	if status == "verified" && purpose == "wallet_deposit" && amountBDT > 0 {
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE users SET wallet_balance_bdt = GREATEST(0, wallet_balance_bdt - $2) WHERE id = $1`,
+			userID,
+			amountBDT,
+		); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(
+		ctx,
+		`UPDATE payments SET status = 'rejected' WHERE id = $1`,
+		paymentID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *PgStore) PayWithWallet(ctx context.Context, userID string, days, amountBDT int) (*PaymentRecord, error) {

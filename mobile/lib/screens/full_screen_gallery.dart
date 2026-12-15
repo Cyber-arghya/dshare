@@ -20,9 +20,15 @@ class FullScreenGallery extends StatefulWidget {
   State<FullScreenGallery> createState() => _FullScreenGalleryState();
 }
 
-class _FullScreenGalleryState extends State<FullScreenGallery> {
+class _FullScreenGalleryState extends State<FullScreenGallery>
+    with SingleTickerProviderStateMixin {
   late final PageController _pageCtrl;
+  late final TransformationController _transformCtrl;
+  late final AnimationController _animCtrl;
+  Animation<Matrix4>? _matrixAnim;
+  Offset? _doubleTapPos;
   late int _index;
+  bool _isZoomed = false;
   final Map<String, File> _memFiles = {};
   final Set<String> _inFlight = {};
 
@@ -31,11 +37,51 @@ class _FullScreenGalleryState extends State<FullScreenGallery> {
     super.initState();
     _index = widget.initialIndex.clamp(0, widget.items.length - 1);
     _pageCtrl = PageController(initialPage: _index);
+    _transformCtrl = TransformationController();
+    _animCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    )..addListener(() {
+        if (_matrixAnim != null) {
+          _transformCtrl.value = _matrixAnim!.value;
+          _syncZoomFlag();
+        }
+      });
+    _transformCtrl.addListener(_syncZoomFlag);
     _preloadAround(_index);
+  }
+
+  void _syncZoomFlag() {
+    final scale = _transformCtrl.value.getMaxScaleOnAxis();
+    final zoomed = scale > 1.05;
+    if (zoomed != _isZoomed && mounted) {
+      setState(() => _isZoomed = zoomed);
+    }
+  }
+
+  void _handleDoubleTap() {
+    final currentScale = _transformCtrl.value.getMaxScaleOnAxis();
+    final Matrix4 target;
+    if (currentScale > 1.05) {
+      target = Matrix4.identity();
+    } else {
+      final pos = _doubleTapPos ?? Offset.zero;
+      const zoom = 2.5;
+      target = Matrix4.identity()
+        ..translate(-pos.dx * (zoom - 1), -pos.dy * (zoom - 1))
+        ..scale(zoom);
+    }
+    _matrixAnim = Matrix4Tween(begin: _transformCtrl.value, end: target).animate(
+      CurvedAnimation(parent: _animCtrl, curve: Curves.easeOutCubic),
+    );
+    _animCtrl.forward(from: 0);
   }
 
   @override
   void dispose() {
+    _transformCtrl.removeListener(_syncZoomFlag);
+    _transformCtrl.dispose();
+    _animCtrl.dispose();
     _pageCtrl.dispose();
     super.dispose();
   }
@@ -161,35 +207,48 @@ class _FullScreenGalleryState extends State<FullScreenGallery> {
       ),
       body: PageView.builder(
         controller: _pageCtrl,
+        physics: _isZoomed
+            ? const NeverScrollableScrollPhysics()
+            : const BouncingScrollPhysics(),
         itemCount: widget.items.length,
         onPageChanged: (i) {
-          setState(() => _index = i);
+          _transformCtrl.value = Matrix4.identity();
+          setState(() {
+            _index = i;
+            _isZoomed = false;
+          });
           _preloadAround(i);
         },
         itemBuilder: (_, idx) {
           final item = widget.items[idx];
           final id = item['id'].toString();
           final cached = _memFiles[id];
-          return InteractiveViewer(
-            minScale: 0.8,
-            maxScale: 4.0,
-            child: Center(
-              child: cached != null
-                  ? Image.file(cached, fit: BoxFit.contain)
-                  : Image.network(
-                      widget.api.streamUrl(id),
-                      headers: authHeaders,
-                      fit: BoxFit.contain,
-                      loadingBuilder: (_, child, progress) {
-                        if (progress == null) return child;
-                        return const Center(child: CircularProgressIndicator());
-                      },
-                      errorBuilder: (_, __, ___) => const Icon(
-                        Icons.broken_image,
-                        color: Colors.white54,
-                        size: 56,
+          return GestureDetector(
+            onDoubleTapDown: (details) => _doubleTapPos = details.localPosition,
+            onDoubleTap: _handleDoubleTap,
+            child: InteractiveViewer(
+              transformationController: idx == _index ? _transformCtrl : null,
+              minScale: 1.0,
+              maxScale: 4.5,
+              panEnabled: _isZoomed,
+              child: Center(
+                child: cached != null
+                    ? Image.file(cached, fit: BoxFit.contain)
+                    : Image.network(
+                        widget.api.streamUrl(id),
+                        headers: authHeaders,
+                        fit: BoxFit.contain,
+                        loadingBuilder: (_, child, progress) {
+                          if (progress == null) return child;
+                          return const Center(child: CircularProgressIndicator());
+                        },
+                        errorBuilder: (_, __, ___) => const Icon(
+                          Icons.broken_image,
+                          color: Colors.white54,
+                          size: 56,
+                        ),
                       ),
-                    ),
+              ),
             ),
           );
         },

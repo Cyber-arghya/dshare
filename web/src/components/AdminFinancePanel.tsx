@@ -12,6 +12,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { apiFetch, ensureApiBase, getToken } from "@/lib/api";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 interface FinanceLedgerItem {
   id: string;
@@ -72,6 +73,8 @@ export function AdminFinancePanel({ onChanged }: { onChanged?: () => void }) {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [proofUrl, setProofUrl] = useState<string | null>(null);
+  const [reviewItem, setReviewItem] = useState<FinanceLedgerItem | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<FinanceLedgerItem | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -296,7 +299,19 @@ export function AdminFinancePanel({ onChanged }: { onChanged?: () => void }) {
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReviewItem(p);
+                      if (p.proof_drive_file_id) {
+                        void handleViewProof(p.id);
+                      }
+                    }}
+                    className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700"
+                  >
+                    Review
+                  </button>
                   {p.proof_drive_file_id && (
                     <button
                       type="button"
@@ -307,24 +322,24 @@ export function AdminFinancePanel({ onChanged }: { onChanged?: () => void }) {
                     </button>
                   )}
                   {p.status === "pending" && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={busyId === p.id}
-                        onClick={() => void handleApprove(p)}
-                        className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-                      >
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === p.id}
-                        onClick={() => void handleReject(p)}
-                        className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
-                      >
-                        Reject
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      disabled={busyId === p.id}
+                      onClick={() => void handleApprove(p)}
+                      className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      Approve
+                    </button>
+                  )}
+                  {p.status !== "rejected" && (
+                    <button
+                      type="button"
+                      disabled={busyId === p.id}
+                      onClick={() => setRejectTarget(p)}
+                      className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                    >
+                      {p.status === "verified" ? "Revoke / Reject" : "Reject"}
+                    </button>
                   )}
                 </div>
               </div>
@@ -384,7 +399,87 @@ export function AdminFinancePanel({ onChanged }: { onChanged?: () => void }) {
         </div>
       </section>
 
-      {proofUrl && (
+      {/* Review Payment Modal */}
+      {reviewItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => {
+            setReviewItem(null);
+            if (proofUrl) {
+              URL.revokeObjectURL(proofUrl);
+              setProofUrl(null);
+            }
+          }}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 text-xs text-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+              <span className="text-sm font-semibold">Review Payment</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setReviewItem(null);
+                  if (proofUrl) {
+                    URL.revokeObjectURL(proofUrl);
+                    setProofUrl(null);
+                  }
+                }}
+                className="rounded p-1 hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-3 space-y-1.5">
+              <p><span className="text-slate-400">User:</span> {reviewItem.user_email}</p>
+              <p><span className="text-slate-400">Amount:</span> ৳{reviewItem.amount_bdt} · {reviewItem.method} ({reviewItem.payment_type})</p>
+              <p><span className="text-slate-400">Status:</span> <span className="font-semibold uppercase">{reviewItem.status === "verified" ? "Approved" : reviewItem.status}</span>{reviewItem.approved_by ? ` · by ${reviewItem.approved_by}` : ""}</p>
+              {reviewItem.trx_id && <p><span className="text-slate-400">TrxID:</span> <span className="font-mono text-sky-300">{reviewItem.trx_id}</span></p>}
+              {reviewItem.sender_phone && <p><span className="text-slate-400">Sender:</span> {reviewItem.sender_phone}</p>}
+              {reviewItem.sms_amount_bdt && <p className="text-emerald-300">SMS Matched: ৳{reviewItem.sms_amount_bdt} from {reviewItem.sms_sender}</p>}
+            </div>
+            {proofUrl && (
+              <div className="mt-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={proofUrl} alt="Proof" className="max-h-72 w-full rounded-lg border border-slate-800 object-contain" />
+              </div>
+            )}
+            <div className="mt-4 flex justify-end gap-2 border-t border-slate-800 pt-3">
+              {reviewItem.status === "pending" && (
+                <button
+                  type="button"
+                  disabled={busyId === reviewItem.id}
+                  onClick={() => {
+                    const target = reviewItem;
+                    setReviewItem(null);
+                    void handleApprove(target);
+                  }}
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
+                >
+                  Approve
+                </button>
+              )}
+              {reviewItem.status !== "rejected" && (
+                <button
+                  type="button"
+                  disabled={busyId === reviewItem.id}
+                  onClick={() => {
+                    const target = reviewItem;
+                    setReviewItem(null);
+                    setRejectTarget(target);
+                  }}
+                  className="rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-500"
+                >
+                  {reviewItem.status === "verified" ? "Revoke & Reject" : "Reject"}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {proofUrl && !reviewItem && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
           onClick={() => {
@@ -418,6 +513,26 @@ export function AdminFinancePanel({ onChanged }: { onChanged?: () => void }) {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(rejectTarget)}
+        title={rejectTarget?.status === "verified" ? "Revoke & Reject Approved Payment?" : "Reject Payment?"}
+        message={
+          rejectTarget?.status === "verified"
+            ? `Revoke ৳${rejectTarget.amount_bdt} for ${rejectTarget.user_email} and mark as rejected?`
+            : `Reject ৳${rejectTarget?.amount_bdt ?? 0} payment (${rejectTarget?.trx_id || rejectTarget?.id})?`
+        }
+        confirmLabel={rejectTarget?.status === "verified" ? "Revoke & Reject" : "Reject"}
+        variant="danger"
+        onCancel={() => setRejectTarget(null)}
+        onConfirm={() => {
+          if (rejectTarget) {
+            const target = rejectTarget;
+            setRejectTarget(null);
+            void handleReject(target);
+          }
+        }}
+      />
     </div>
   );
 }
