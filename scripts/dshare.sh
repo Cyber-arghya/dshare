@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_SOURCE="$(readlink -f "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ACTION="${1:-menu}"
 
-ensure_docker() {
+ensure_dockerr() {
   if command -v service >/dev/null 2>&1; then
     service docker status >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
   fi
@@ -13,7 +14,7 @@ ensure_docker() {
 
 show_status() {
   echo "=== Dshare Container Status ==="
-  ensure_docker
+  ensure_dockerr
   if command -v docker >/dev/null 2>&1; then
     docker ps -a --filter "name=^/dshare$" --format "Container : {{.Names}}\nState     : {{.Status}}\nPorts     : {{.Ports}}\nImage     : {{.Image}}"
     stats="$(docker stats --no-stream --format "CPU: {{.CPUPerc}} | RAM: {{.MemUsage}} ({{.MemPerc}})" dshare 2>/dev/null || true)"
@@ -39,33 +40,33 @@ run_action() {
       show_status
       ;;
     start)
-      ensure_docke
+      ensure_docker
       cd "$REPO_ROOT" && docker compose up -d
       show_status
       ;;
     stop)
-      ensure_docke
+      ensure_docker
       cd "$REPO_ROOT" && docker compose down
       show_status
       ;;
     restart)
-      ensure_docke
+      ensure_docker
       cd "$REPO_ROOT" && docker compose down && docker compose up -d
       show_status
       ;;
     rebuild)
-      ensure_docke
+      ensure_docker
       cd "$REPO_ROOT" && docker compose up -d --build
       show_status
       ;;
     logs)
-      ensure_docke
+      ensure_docker
       cd "$REPO_ROOT" && docker compose logs -f --tail=80
       ;;
     heal)
       echo "[Self-Heal] Monitoring dshare container every 30s..."
       while true; do
-        ensure_docke
+        ensure_docker
         running="$(docker inspect -f '{{.State.Running}}' dshare 2>/dev/null || echo false)"
         if [ "$running" != "true" ]; then
           echo "[$(date)] dshare not running -> starting..."
