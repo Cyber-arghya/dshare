@@ -46,6 +46,39 @@ class _AuthScreenState extends State<AuthScreen> {
     super.dispose();
   }
 
+  Future<void> _editServerUrl() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF0F172A),
+        title: const Text('Server API URL'),
+        content: TextField(
+          controller: _serverCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Backend URL',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              _serverCtrl.text = ApiClient.defaultBaseUrl;
+              Navigator.pop(ctx);
+            },
+            child: const Text('Reset Default'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              await widget.api.setServerUrl(_serverCtrl.text);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _submit() async {
     setState(() {
       _loading = true;
@@ -94,22 +127,29 @@ class _AuthScreenState extends State<AuthScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Row(
+                  Row(
                     children: [
-                      Icon(Icons.cloud_done_rounded, color: Color(0xFF38BDF8), size: 32),
-                      SizedBox(width: 10),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Dshare 5TB Cloud',
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                          ),
-                          Text(
-                            'Invite-only private vault',
-                            style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
-                          ),
-                        ],
+                      const Icon(Icons.cloud_done_rounded, color: Color(0xFF38BDF8), size: 32),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Dshare 5TB Cloud',
+                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                            ),
+                            Text(
+                              'Invite-only private vault',
+                              style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Server Settings',
+                        icon: const Icon(Icons.tune, size: 18, color: Color(0xFF64748B)),
+                        onPressed: _editServerUrl,
                       ),
                     ],
                   ),
@@ -175,14 +215,6 @@ class _AuthScreenState extends State<AuthScreen> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _serverCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Server API URL',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
                   if (_error != null) ...[
                     const SizedBox(height: 12),
                     Text(

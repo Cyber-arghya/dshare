@@ -5,6 +5,7 @@ import 'package:gal/gal.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../services/api_client.dart';
 import '../services/folder_backup_service.dart';
 
@@ -94,6 +95,23 @@ class _PhotosTabState extends State<PhotosTab> {
     }
   }
 
+  Future<bool> _ensureFolderPermission() async {
+    if (!Platform.isAndroid) return true;
+    final statuses = await [
+      Permission.photos,
+      Permission.videos,
+      Permission.storage,
+    ].request();
+    final granted = statuses.values.any((s) => s.isGranted || s.isLimited);
+    if (!granted && mounted) {
+      setState(() {
+        _isErrorMsg = true;
+        _statusMsg = 'Storage/Media permission denied. Allow Photos & Videos in App Settings.';
+      });
+    }
+    return granted;
+  }
+
   Future<void> _syncSelectedFolders({bool silentIfEmpty = false}) async {
     if (_backingUp) return;
     if (_selectedFolders.isEmpty) {
@@ -104,6 +122,7 @@ class _PhotosTabState extends State<PhotosTab> {
       }
       return;
     }
+    if (!await _ensureFolderPermission()) return;
     setState(() {
       _backingUp = true;
       _isErrorMsg = false;
