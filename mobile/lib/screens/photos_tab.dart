@@ -1,13 +1,11 @@
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:gal/gal.dart';
-import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../services/api_client.dart';
 import '../services/folder_backup_service.dart';
+import 'full_screen_gallery.dart';
 
 class PhotosTab extends StatefulWidget {
   final ApiClient api;
@@ -290,38 +288,6 @@ class _PhotosTabState extends State<PhotosTab> {
     );
   }
 
-  Future<void> _saveToGallery(Map<String, dynamic> item) async {
-    final id = item['id'].toString();
-    final name = (item['name'] ?? 'photo.jpg').toString();
-    final isVideo = (item['mime_type'] ?? '').toString().startsWith('video/');
-    try {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Saving $name to Gallery...')),
-      );
-      final res = await http.get(Uri.parse(widget.api.streamUrl(id)));
-      if (res.statusCode >= 400) throw Exception('Download failed');
-      final dir = await getTemporaryDirectory();
-      final tmp = File('${dir.path}/$name');
-      await tmp.writeAsBytes(res.bodyBytes);
-      if (isVideo) {
-        await Gal.putVideo(tmp.path);
-      } else {
-        await Gal.putImage(tmp.path);
-      }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Saved $name to Gallery!')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Save failed: $e')),
-        );
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final authHeaders = <String, String>{
@@ -482,46 +448,12 @@ class _PhotosTabState extends State<PhotosTab> {
                             final item = _photos[idx] as Map<String, dynamic>;
                             final id = item['id'].toString();
                             return GestureDetector(
-                              onTap: () => showDialog(
-                                context: context,
-                                builder: (_) => Dialog(
-                                  backgroundColor: Colors.black,
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Image.network(
-                                        widget.api.streamUrl(id),
-                                        headers: authHeaders,
-                                        fit: BoxFit.contain,
-                                        errorBuilder: (_, __, ___) => const Padding(
-                                          padding: EdgeInsets.all(32),
-                                          child: Icon(Icons.broken_image, size: 48),
-                                        ),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.all(8),
-                                        child: Row(
-                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                          children: [
-                                            Expanded(
-                                              child: Text(
-                                                (item['name'] ?? '').toString(),
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(fontSize: 12),
-                                              ),
-                                            ),
-                                            FilledButton.icon(
-                                              onPressed: () {
-                                                Navigator.pop(context);
-                                                _saveToGallery(item);
-                                              },
-                                              icon: const Icon(Icons.download, size: 16),
-                                              label: const Text('Save to Gallery'),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => FullScreenGallery(
+                                    api: widget.api,
+                                    items: _photos.cast<Map<String, dynamic>>(),
+                                    initialIndex: idx,
                                   ),
                                 ),
                               ),

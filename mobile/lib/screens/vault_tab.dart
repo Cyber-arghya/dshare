@@ -1,8 +1,9 @@
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:open_filex/open_filex.dart';
 import '../services/api_client.dart';
+import 'full_screen_gallery.dart';
 
 class VaultTab extends StatefulWidget {
   final ApiClient api;
@@ -147,8 +148,48 @@ class _VaultTabState extends State<VaultTab> {
                                   });
                                   await _load();
                                 } else {
-                                  final uri = Uri.parse(widget.api.streamUrl(f['id'].toString()));
-                                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                                  final mime = (f['mime_type'] ?? '').toString().toLowerCase();
+                                  final id = f['id'].toString();
+                                  if (mime.startsWith('image/')) {
+                                    final images = _files
+                                        .where((x) => (x['mime_type'] ?? '')
+                                            .toString()
+                                            .toLowerCase()
+                                            .startsWith('image/'))
+                                        .cast<Map<String, dynamic>>()
+                                        .toList();
+                                    final imgIdx = images.indexWhere((x) => x['id'].toString() == id);
+                                    if (!context.mounted) return;
+                                    await Navigator.of(context).push(
+                                      MaterialPageRoute<void>(
+                                        builder: (_) => FullScreenGallery(
+                                          api: widget.api,
+                                          items: images,
+                                          initialIndex: imgIdx < 0 ? 0 : imgIdx,
+                                        ),
+                                      ),
+                                    );
+                                  } else {
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('Opening $name...')),
+                                    );
+                                    try {
+                                      final localFile = await widget.api.downloadToTemp(id, name);
+                                      final res = await OpenFilex.open(localFile.path);
+                                      if (res.type != ResultType.done && context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(content: Text('Cannot open $name: ${res.message}')),
+                                        );
+                                      }
+                                    } catch (e) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(content: Text('Open failed: $e')),
+                                        );
+                                      }
+                                    }
+                                  }
                                 }
                               },
                             );

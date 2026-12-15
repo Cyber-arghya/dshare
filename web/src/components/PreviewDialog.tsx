@@ -1,8 +1,30 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, Share2, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, Download, Share2, X } from "lucide-react";
 import { API_BASE, apiFetch, FileItem, formatBytes } from "@/lib/api";
+
+const PREVIEW_BLOB_CACHE = new Map<string, string>();
+const MAX_CACHE_SIZE = 30;
+
+async function fetchCachedImageUrl(fileId: string, streamUrl: string): Promise<string> {
+  const cached = PREVIEW_BLOB_CACHE.get(fileId);
+  if (cached) return cached;
+  const res = await fetch(streamUrl);
+  if (!res.ok) return streamUrl;
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  if (PREVIEW_BLOB_CACHE.size >= MAX_CACHE_SIZE) {
+    const oldest = PREVIEW_BLOB_CACHE.keys().next().value;
+    if (oldest) {
+      const oldUrl = PREVIEW_BLOB_CACHE.get(oldest);
+      if (oldUrl?.startsWith("blob:")) URL.revokeObjectURL(oldUrl);
+      PREVIEW_BLOB_CACHE.delete(oldest);
+    }
+  }
+  PREVIEW_BLOB_CACHE.set(fileId, objUrl);
+  return objUrl;
+}
 
 interface PreviewDialogProps {
   file: FileItem | null;
@@ -38,10 +60,12 @@ export function PreviewDialog({
   onClose,
 }: PreviewDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const touchStartX = useRef<number | null>(null);
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [textContent, setTextContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
   const previewableSiblings = siblings.filter((s) => !s.is_folder);
   const currentIdx = file
@@ -67,10 +91,18 @@ export function PreviewDialog({
     }
 
     let cancelled = false;
-    setLoading(true);
+    const isImg = file.mime_type.toLowerCase().startsWith("image/");
+    const cachedBlob = isImg ? PREVIEW_BLOB_CACHE.get(file.id) : undefined;
+    if (cachedBlob) {
+      setMediaUrl(cachedBlob);
+      setLoading(false);
+    } else {
+      setLoading(true);
+      setMediaUrl(null);
+    }
     setError(null);
-    setMediaUrl(null);
     setTextContent(null);
+    setCopied(false);
 
     apiFetch<{ token: string }>(`/files/${file.id}/media-token`, {
       method: "POST",
@@ -78,12 +110,38 @@ export function PreviewDialog({
       .then(async ({ token }) => {
         if (cancelled) return;
         const url = `${API_BASE}/files/${file.id}/stream?token=${encodeURIComponent(token)}`;
-        setMediaUrl(url);
+        if (isImg) {
+          const resolved = await fetchCachedImageUrl(file.id, url);
+          if (!cancelled) setMediaUrl(resolved);
+        } else {
+          setMediaUrl(url);
+        }
 
         if (isTextFile(file) && file.size_bytes <= 2 * 1024 * 1024) {
           const res = await fetch(url);
           if (res.ok && !cancelled) {
             setTextContent(await res.text());
+          }
+        }
+
+        // Preload adjacent image neighbors for instant swipe/next
+        for (const offset of [-1, 1]) {
+          const neighbor = previewableSiblings[currentIdx + offset];
+          if (
+            neighbor &&
+            neighbor.mime_type.toLowerCase().startsWith("image/") &&
+            !PREVIEW_BLOB_CACHE.has(neighbor.id)
+          ) {
+            void apiFetch<{ token: string }>(`/files/${neighbor.id}/media-token`, {
+              method: "POST",
+            })
+              .then((nTok) =>
+                fetchCachedImageUrl(
+                  neighbor.id,
+                  `${API_BASE}/files/${neighbor.id}/stream?token=${encodeURIComponent(nTok.token)}`
+                )
+              )
+              .catch(() => {});
           }
         }
       })
@@ -143,6 +201,23 @@ export function PreviewDialog({
         onClose();
       }}
       onPointerDown={handlePointerDown}
+      onTouchStart={(e) => {
+        touchStartX.current = e.touches[0]?.clientX ?? null;
+      }}
+      onTouchEnd={(e) => {
+        if (touchStartX.current === null) return;
+        const dx = (e.changedTouches[0]?.clientX ?? touchStartX.current) - touchStartX.current;
+        touchStartX.current = null;
+        if (dx > 60 && currentIdx > 0) {
+          onSelectFile(previewableSiblings[currentIdx - 1]);
+        } else if (
+          dx < -60 &&
+          currentIdx >= 0 &&
+          currentIdx < previewableSiblings.length - 1
+        ) {
+          onSelectFile(previewableSiblings[currentIdx + 1]);
+        }
+      }}
       className="m-auto hidden open:flex h-[90vh] w-[95vw] max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-950 p-0 text-slate-100 shadow-2xl"
     >
       {/* Top Bar */}
@@ -181,6 +256,37 @@ export function PreviewDialog({
           )}
           {file && (
             <>
+              <button
+                type="button"
+                onClick={() => {
+                  void (async () => {
+                    try {
+                      if (isImage && mediaUrl && typeof ClipboardItem !== "undefined") {
+                        const res = await fetch(mediaUrl);
+                        const blob = await res.blob();
+                        await navigator.clipboard.write([
+                          new ClipboardItem({ [blob.type || "image/png"]: blob }),
+                        ]);
+                      } else if (mediaUrl) {
+                        await navigator.clipboard.writeText(mediaUrl);
+                      }
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 1800);
+                    } catch {
+                      if (mediaUrl) {
+                        await navigator.clipboard.writeText(mediaUrl);
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 1800);
+                      }
+                    }
+                  })();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+                title="Copy Image or Link"
+              >
+                {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                <span className="hidden sm:inline">{copied ? "Copied!" : "Copy"}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => void onDownload(file)}

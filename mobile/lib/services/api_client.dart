@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class ApiClient {
@@ -271,11 +272,44 @@ class ApiClient {
     });
   }
 
-  String streamUrl(String fileId) =>
-      '$baseUrl/files/$fileId/stream?token=${Uri.encodeComponent(token ?? '')}';
+  String streamUrl(String fileId) => '$baseUrl/files/$fileId/stream';
 
-  String thumbUrl(String fileId) =>
-      '$baseUrl/files/$fileId/thumbnail?token=${Uri.encodeComponent(token ?? '')}';
+  String thumbUrl(String fileId) => '$baseUrl/files/$fileId/thumbnail';
+
+  Future<String> getMediaToken(String fileId) async {
+    final res = await postJson('/files/$fileId/media-token', {});
+    return (res['token'] ?? '').toString();
+  }
+
+  Future<File> downloadToTemp(
+    String fileId,
+    String filename, {
+    bool persistentCache = false,
+  }) async {
+    final baseDir = await getTemporaryDirectory();
+    final safeName = filename.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final cacheDir = persistentCache
+        ? Directory('${baseDir.path}/dshare_media_cache')
+        : baseDir;
+    if (persistentCache && !await cacheDir.exists()) {
+      await cacheDir.create(recursive: true);
+    }
+    final outFile = File(
+      persistentCache ? '${cacheDir.path}/${fileId}_$safeName' : '${cacheDir.path}/$safeName',
+    );
+    if (persistentCache && await outFile.exists() && await outFile.length() > 0) {
+      return outFile;
+    }
+    final res = await http.get(
+      Uri.parse('$baseUrl/files/$fileId/stream'),
+      headers: _headers(json: false),
+    );
+    if (res.statusCode >= 400) {
+      throw Exception('Download failed (${res.statusCode})');
+    }
+    await outFile.writeAsBytes(res.bodyBytes);
+    return outFile;
+  }
 }
 
 String formatBytes(num bytes) {

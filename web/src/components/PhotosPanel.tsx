@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { API_BASE, apiFetch, FileItem, getToken } from "@/lib/api";
+import { uploadFileDirect } from "@/lib/uploader";
 import { clampFixedMenuPosition } from "@/lib/menuPos";
 import PCAutoBackupModal from "@/components/PCAutoBackupModal";
 
@@ -186,6 +187,7 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
   const [albumLoading, setAlbumLoading] = useState(false);
   const [albumCopied, setAlbumCopied] = useState(false);
   const [pcBackupOpen, setPcBackupOpen] = useState(false);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ item: FileItem; x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -231,6 +233,42 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
   useEffect(() => {
     void loadPhotos();
   }, [loadPhotos]);
+
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      const files = e.clipboardData?.files;
+      if (!files || files.length === 0) return;
+      e.preventDefault();
+      void (async () => {
+        setPasteNotice(`Uploading ${files.length} pasted file(s) to Vault...`);
+        for (const f of Array.from(files)) {
+          await uploadFileDirect(f, null);
+        }
+        await loadPhotos();
+        onChanged?.();
+        setPasteNotice(`Uploaded ${files.length} pasted photo(s) to Vault & Photos.`);
+        setTimeout(() => setPasteNotice(null), 3000);
+      })();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && selectedIds.size > 0) {
+        const first = items.find((i) => selectedIds.has(i.id));
+        if (first) {
+          void navigator.clipboard.writeText(first.name).catch(() => {});
+          setPasteNotice(`Copied ${selectedIds.size} selected photo(s).`);
+          setTimeout(() => setPasteNotice(null), 2000);
+        }
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("paste", onPaste);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [items, selectedIds, loadPhotos, onChanged]);
 
   useEffect(() => {
     const d = albumDialogRef.current;
@@ -420,6 +458,12 @@ export function PhotosPanel({ onPreview, onChanged }: PhotosPanelProps) {
         </div>
       )}
       </div>
+
+      {pasteNotice && (
+        <p className="border-b border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-300">
+          {pasteNotice}
+        </p>
+      )}
 
       {error && (
         <p className="border-b border-slate-800 bg-rose-500/10 px-4 py-2 text-xs text-rose-300">
