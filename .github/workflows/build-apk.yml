@@ -1,0 +1,72 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    name: Build Flutter Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Scaffold Android platform & permissions
+        run: |
+          flutter create --platforms=android --org bond.arghya.dshare --project-name dshare_mobile /tmp/dshare_scaffold
+          rm -rf mobile/android
+          cp -r /tmp/dshare_scaffold/android mobile/android
+          python3 - << 'EOF'
+          from pathlib import Path
+          import re
+
+          manifest_path = Path("mobile/android/app/src/main/AndroidManifest.xml")
+          text = manifest_path.read_text(encoding="utf-8")
+
+          perms = """    <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+              <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+          """
+          if "android.permission.READ_MEDIA_IMAGES" not in text:
+              text = text.replace("<application", perms + "    <application", 1)
+          text = re.sub(r'android:label="[^"]+"', 'android:label="Dshare"', text, count=1)
+          manifest_path.write_text(text, encoding="utf-8")
+          EOF
+
+      - name: Install dependencies & analyze
+        working-directory: mobile
+        run: |
+          flutter pub get
+          flutter analyze
+
+      - name: Build release APK
+        working-directory: mobile
+        run: flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dshare-android-apk
+          path: mobile/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30

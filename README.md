@@ -92,6 +92,13 @@ Everything (**PostgreSQL 16 + Go API `:4321` + Next.js `:4320` + optional Cloudf
   npm install
   npm run dev
   ```
+- **Flutter Mobile App (`mobile/`):**
+  - Connects to `https://dshare-api.arghya.bond` (configurable on the Sign In screen).
+  - Download the latest release APK directly from GitHub: **Actions -> Build Android APK -> Artifacts -> `dshare-android-apk`**.
+  - Or build locally with Flutter 3.24+:
+    ```bash
+    cd mobile && flutter create --platforms=android . && flutter pub get && flutter build apk --release
+    ```
 
 ## Android Termux:API bKash Auto-Verifier (Fresh Phone Setup)
 
