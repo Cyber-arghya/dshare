@@ -128,7 +128,12 @@ Build a fast, secure, self-hosted **5TB Private Cloud** backed by a single maste
    - Configure Personal bKash Number & Dynamic Plans in **Admin -> Coupons & bKash**, copy `X-Webhook-Secret`, and run **1 line** in Termux:
      `pkg update -y && pkg install -y curl && curl -fsSL https://dshare-api.arghya.bond/scripts/termux-setup.sh | bash -s -- "<WEBHOOK_SECRET>"`
    - Automatically installs dependencies, tests SMS access, starts the forwarder (`~/termux-bkash-forwarder.sh`), and registers auto-start in `~/.bashrc`.
-4. Review offline/pending submissions in **Pending bKash Approvals** (**View Proof** from Master Drive `_Dshare_Payment_Proofs`, **Approve & Release**, or **Reject**).
+4. Review offline/pending submissions in **Pending bKash Approvals** (**View Proof** from Master Drive `_Dshare_Payment_Proofs`, **Approve & Release**, or **Reject**), and fulfill/revoke **Data Export Requests** (**Share Drive Link**).
+5. **Rotating Google OAuth Projects When 100-User Cap Is Full (Zero Downtime):**
+   - In [Google Cloud Console](https://console.cloud.google.com/), create a **New Project** (e.g. `Dshare Project 2`) -> enable **Google Drive API**.
+   - **Google Auth Platform -> Audience:** Set User Type to **External** and click **Publish App** (In Production). Under **Data Access**, add scope `https://www.googleapis.com/auth/drive`.
+   - **Clients -> Create Client -> Web application:** Add Authorized Redirect URI `https://dshare-api.arghya.bond/migrate/google/callback` and copy **Client ID** + **Client Secret**.
+   - In Dshare **Admin -> Coupons & bKash -> Google OAuth Migration Projects**, enter Project Name, Cap (`100`), Offset (`0`), Client ID, Client Secret, check **Activate now**, and click **+ Add** (no `.env` edit or Docker restart needed; existing Gmails keep working on Project 1 while new connections use Project 2).
 
 ### For Vault Users
 1. **30-Day Free Trial, Billing, UID & Wallet (`Payments`):** New accounts get 30 days free and a unique **UID** (`DS-1001`, etc., shown on the Wallet card with 1-click Copy); after expiry, unpaid accounts auto-suspend (`suspended_unpaid`) until paid. Submit bKash **TrxID + Sender Number + Sent Amount (+ optional Plan / Wallet Only & Screenshot Proof)** — Termux SMS auto-verifies matching `TrxID + Sender + Amount`, credits any overpayment to **Wallet**, lets you pay future bills from Wallet (`Pay from Wallet`), and lets you send BDT instantly to another user by UID or email in the **Transfer** tab.
@@ -140,6 +145,7 @@ Build a fast, secure, self-hosted **5TB Private Cloud** backed by a single maste
    - **Google Photos Takeout ZIP:** Download `takeout-*.zip` from `takeout.google.com`, click **Select ZIP**. Photos/videos upload directly into `Photos` with original dates preserved (switch tabs anytime; Pause/Resume/auto-resume supported).
    - **Drive Link:** Paste any shared Drive folder/file link for zero-warning server-to-server import.
    - **Secondary Gmail:** Click `+ Add Gmail` to connect another Google account, browse its Drive, and import to **My Dshare Vault** or **Direct Gmail -> Gmail**.
+   - **Export My Vault to Gmail / Request My Data:** Export Vault files directly into a connected Gmail Drive (`Dshare_Export_*`) with free-space check, or click **Request My Data** to send an urgent request to the 5TB Vault Owner for a direct Google Drive folder download link.
 5. **Manage Links (`My Shares`):** View, copy, open, or revoke both **Shared Album Links** and **File Share Links**.
 
 ### For Public Album Viewers (`/a/<token>`)
