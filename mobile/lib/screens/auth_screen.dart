@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../services/api_client.dart';
 
 class AuthScreen extends StatefulWidget {
@@ -18,16 +19,21 @@ class AuthScreen extends StatefulWidget {
 class _AuthScreenState extends State<AuthScreen> {
   bool _isRegister = false;
   bool _loading = false;
+  bool _obscurePass = true;
+  late bool _remember;
   String? _error;
 
-  final _emailCtrl = TextEditingController();
-  final _passCtrl = TextEditingController();
+  late final TextEditingController _emailCtrl;
+  late final TextEditingController _passCtrl;
   final _inviteCtrl = TextEditingController();
   late final TextEditingController _serverCtrl;
 
   @override
   void initState() {
     super.initState();
+    _remember = widget.api.rememberLogin;
+    _emailCtrl = TextEditingController(text: widget.api.savedEmail ?? '');
+    _passCtrl = TextEditingController(text: widget.api.savedPassword ?? '');
     _serverCtrl = TextEditingController(text: widget.api.baseUrl);
   }
 
@@ -56,6 +62,12 @@ class _AuthScreenState extends State<AuthScreen> {
       } else {
         await widget.api.login(_emailCtrl.text, _passCtrl.text);
       }
+      await widget.api.saveCredentials(
+        email: _emailCtrl.text,
+        password: _passCtrl.text,
+        remember: _remember,
+      );
+      TextInput.finishAutofillContext();
       widget.onAuthenticated();
     } catch (e) {
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
@@ -111,21 +123,46 @@ class _AuthScreenState extends State<AuthScreen> {
                     onSelectionChanged: (s) => setState(() => _isRegister = s.first),
                   ),
                   const SizedBox(height: 16),
-                  TextField(
-                    controller: _emailCtrl,
-                    keyboardType: TextInputType.emailAddress,
-                    decoration: const InputDecoration(
-                      labelText: 'Email',
-                      border: OutlineInputBorder(),
+                  AutofillGroup(
+                    child: Column(
+                      children: [
+                        TextField(
+                          controller: _emailCtrl,
+                          keyboardType: TextInputType.emailAddress,
+                          autofillHints: const [AutofillHints.email, AutofillHints.username],
+                          decoration: const InputDecoration(
+                            labelText: 'Email',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _passCtrl,
+                          obscureText: _obscurePass,
+                          autofillHints: const [AutofillHints.password],
+                          decoration: InputDecoration(
+                            labelText: 'Password',
+                            border: const OutlineInputBorder(),
+                            suffixIcon: IconButton(
+                              icon: Icon(
+                                _obscurePass ? Icons.visibility : Icons.visibility_off,
+                              ),
+                              onPressed: () => setState(() => _obscurePass = !_obscurePass),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _passCtrl,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Password',
-                      border: OutlineInputBorder(),
+                  const SizedBox(height: 4),
+                  CheckboxListTile(
+                    value: _remember,
+                    onChanged: (v) => setState(() => _remember = v ?? true),
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: const Text(
+                      'Remember login info (stay pre-filled after sign out)',
+                      style: TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
                     ),
                   ),
                   if (_isRegister) ...[

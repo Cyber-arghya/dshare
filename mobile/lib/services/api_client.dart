@@ -12,11 +12,38 @@ class ApiClient {
 
   String baseUrl = defaultBaseUrl;
   String? token;
+  String? savedEmail;
+  String? savedPassword;
+  bool rememberLogin = true;
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     baseUrl = prefs.getString('dshare_api_url') ?? defaultBaseUrl;
     token = prefs.getString('dshare_token');
+    rememberLogin = prefs.getBool('dshare_remember_login') ?? true;
+    savedEmail = prefs.getString('dshare_saved_email');
+    savedPassword = prefs.getString('dshare_saved_password');
+  }
+
+  Future<void> saveCredentials({
+    required String email,
+    required String password,
+    required bool remember,
+  }) async {
+    rememberLogin = remember;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('dshare_remember_login', remember);
+    if (remember) {
+      savedEmail = email.trim();
+      savedPassword = password;
+      await prefs.setString('dshare_saved_email', savedEmail!);
+      await prefs.setString('dshare_saved_password', password);
+    } else {
+      savedEmail = null;
+      savedPassword = null;
+      await prefs.remove('dshare_saved_email');
+      await prefs.remove('dshare_saved_password');
+    }
   }
 
   Future<void> setServerUrl(String url) async {

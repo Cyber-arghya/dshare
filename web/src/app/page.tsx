@@ -329,7 +329,9 @@ export default function HomePage() {
             <div>
               <label className="block text-xs font-medium text-slate-300">Email</label>
               <input
+                name="email"
                 type="email"
+                autoComplete="username"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -340,7 +342,9 @@ export default function HomePage() {
             <div>
               <label className="block text-xs font-medium text-slate-300">Password</label>
               <input
+                name="password"
                 type="password"
+                autoComplete={authMode === "register" ? "new-password" : "current-password"}
                 required
                 minLength={8}
                 value={password}
