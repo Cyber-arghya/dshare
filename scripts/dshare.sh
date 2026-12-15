@@ -13,7 +13,7 @@ ensure_docker() {
 
 show_status() {
   echo "=== Dshare Container Status ==="
-  ensure_docke
+  ensure_docker
   if command -v docker >/dev/null 2>&1; then
     docker ps -a --filter "name=^/dshare$" --format "Container : {{.Names}}\nState     : {{.Status}}\nPorts     : {{.Ports}}\nImage     : {{.Image}}"
     stats="$(docker stats --no-stream --format "CPU: {{.CPUPerc}} | RAM: {{.MemUsage}} ({{.MemPerc}})" dshare 2>/dev/null || true)"
