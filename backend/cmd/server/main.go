@@ -260,6 +260,8 @@ func main() {
 			r.Get("/admin/export-requests", adminHandler.ListDataExportRequests)
 			r.Post("/admin/export-requests/{id}/fulfill", adminHandler.FulfillDataExportRequest)
 			r.Post("/admin/export-requests/{id}/revoke", adminHandler.RevokeDataExportRequest)
+			r.Post("/admin/export-requests/{id}/reject", adminHandler.RejectDataExportRequest)
+			r.Delete("/admin/export-requests/{id}", adminHandler.DeleteDataExportRequest)
 			r.Get("/admin/backup/status", adminHandler.GetBackupStatus)
 			r.Post("/admin/backup/r2", adminHandler.TriggerR2Backup)
 			r.Get("/admin/backup/download", adminHandler.DownloadBackup)

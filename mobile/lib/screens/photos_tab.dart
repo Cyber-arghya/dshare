@@ -337,10 +337,11 @@ class _PhotosTabState extends State<PhotosTab> {
         ),
         body: Column(
           children: [
-            Container(
-              color: const Color(0xFF0F172A),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
+            if (_selectedIds.isEmpty)
+              Container(
+                color: const Color(0xFF0F172A),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Row(
                 children: [
                   const Icon(Icons.folder_copy_outlined, size: 16, color: Color(0xFF38BDF8)),
                   const SizedBox(width: 8),
@@ -384,8 +385,7 @@ class _PhotosTabState extends State<PhotosTab> {
                   ),
                 ],
               ),
-            ),
-            if (_selectedIds.isNotEmpty)
+            ) else
               FileActionBar(
                 selectedCount: _selectedIds.length,
                 totalCount: _photos.length,
@@ -405,6 +405,25 @@ class _PhotosTabState extends State<PhotosTab> {
                       .cast<Map<String, dynamic>>()
                       .toList();
                   FileActionsHelper.bulkDownloadMedia(context, widget.api, sel);
+                },
+                onShareSelected: () {
+                  if (_selectedIds.length == 1) {
+                    final id = _selectedIds.first;
+                    final item = _photos.firstWhere(
+                      (p) => p['id'].toString() == id,
+                      orElse: () => null,
+                    );
+                    if (item is Map<String, dynamic>) {
+                      FileActionsHelper.shareFileLink(context, widget.api, item);
+                    }
+                  } else {
+                    FileActionsHelper.createAlbumDialog(
+                      context,
+                      widget.api,
+                      _selectedIds.toList(),
+                      () => setState(() => _selectedIds.clear()),
+                    );
+                  }
                 },
                 onCreateAlbum: () => FileActionsHelper.createAlbumDialog(
                   context,

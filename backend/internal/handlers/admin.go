@@ -638,6 +638,37 @@ func (h *AdminHandler) FulfillDataExportRequest(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]any{"request": updated})
 }
 
+// RejectDataExportRequest marks a pending export request as rejected.
+func (h *AdminHandler) RejectDataExportRequest(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	updated, err := h.Store.RejectDataExportRequest(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "export request not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to reject export request")
+		return
+	}
+	h.Hub.Broadcast("export_updated")
+	writeJSON(w, http.StatusOK, map[string]any{"request": updated})
+}
+
+// DeleteDataExportRequest removes an export request entry from history.
+func (h *AdminHandler) DeleteDataExportRequest(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if err := h.Store.DeleteDataExportRequest(r.Context(), id); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "export request not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to delete export request")
+		return
+	}
+	h.Hub.Broadcast("export_updated")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
 // RevokeDataExportRequest revokes the shared Google Drive permission and clears the export link.
 func (h *AdminHandler) RevokeDataExportRequest(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")

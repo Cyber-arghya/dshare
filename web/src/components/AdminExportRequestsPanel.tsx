@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { DownloadCloud, ExternalLink, RefreshCw, ShieldAlert } from "lucide-react";
+import { DownloadCloud, ExternalLink, RefreshCw, ShieldAlert, Trash2, XCircle } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 interface ExportRequestItem {
   id: string;
@@ -18,6 +19,7 @@ export function AdminExportRequestsPanel() {
   const [requests, setRequests] = useState<ExportRequestItem[]>([]);
   const [customUrl, setCustomUrl] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -57,6 +59,34 @@ export function AdminExportRequestsPanel() {
     setErr(null);
     try {
       await apiFetch(`/admin/export-requests/${id}/revoke`, { method: "POST" });
+      await load();
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleReject = async (id: string) => {
+    setBusyId(id);
+    setErr(null);
+    try {
+      await apiFetch(`/admin/export-requests/${id}/reject`, { method: "POST" });
+      setMsg("Export request rejected.");
+      await load();
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    setBusyId(id);
+    setErr(null);
+    try {
+      await apiFetch(`/admin/export-requests/${id}`, { method: "DELETE" });
+      setMsg("Export request removed from history.");
       await load();
     } catch (e2) {
       setErr((e2 as Error).message);
@@ -145,6 +175,14 @@ export function AdminExportRequestsPanel() {
                       >
                         <ShieldAlert className="h-3.5 w-3.5" /> Share Drive Link
                       </button>
+                      <button
+                        type="button"
+                        disabled={busyId === r.id}
+                        onClick={() => void handleReject(r.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                      >
+                        <XCircle className="h-3.5 w-3.5" /> Reject
+                      </button>
                     </>
                   )}
                   {r.status === "ready" && r.drive_url && (
@@ -167,12 +205,37 @@ export function AdminExportRequestsPanel() {
                       </button>
                     </>
                   )}
+                  <button
+                    type="button"
+                    disabled={busyId === r.id}
+                    onClick={() => setDeleteId(r.id)}
+                    title="Delete from history"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-slate-300 hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                  </button>
                 </div>
               </div>
             ))}
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteId)}
+        title="Delete Export Request?"
+        message="Remove this data export request from history?"
+        confirmLabel="Delete"
+        variant="danger"
+        onCancel={() => setDeleteId(null)}
+        onConfirm={() => {
+          if (deleteId) {
+            const target = deleteId;
+            setDeleteId(null);
+            void handleDelete(target);
+          }
+        }}
+      />
     </section>
   );
 }

@@ -9,6 +9,7 @@ class FileActionBar extends StatelessWidget {
   final bool showAlbum;
   final VoidCallback onSelectAll;
   final VoidCallback? onCreateAlbum;
+  final VoidCallback? onShareSelected;
   final VoidCallback? onDownloadSelected;
   final VoidCallback onStarSelected;
   final VoidCallback onDeleteSelected;
@@ -21,6 +22,7 @@ class FileActionBar extends StatelessWidget {
     this.showAlbum = false,
     required this.onSelectAll,
     this.onCreateAlbum,
+    this.onShareSelected,
     this.onDownloadSelected,
     required this.onStarSelected,
     required this.onDeleteSelected,
@@ -57,7 +59,14 @@ class FileActionBar extends StatelessWidget {
               icon: const Icon(Icons.download, size: 19, color: Color(0xFF34D399)),
               onPressed: onDownloadSelected,
             ),
-          if (showAlbum && onCreateAlbum != null)
+          if (onShareSelected != null)
+            IconButton(
+              tooltip: selectedCount == 1 ? 'Share Link' : 'Share as Album',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.share, size: 19, color: Color(0xFF38BDF8)),
+              onPressed: onShareSelected,
+            ),
+          if (showAlbum && onCreateAlbum != null && onShareSelected == null)
             IconButton(
               tooltip: 'Create Album',
               visualDensity: VisualDensity.compact,
@@ -89,6 +98,91 @@ class FileActionBar extends StatelessWidget {
 }
 
 class FileActionsHelper {
+  static List<PopupMenuEntry<String>> buildItemMenuEntries(Map<String, dynamic> item) {
+    final isFolder = item['is_folder'] == true;
+    final isStarred = item['is_starred'] == true;
+    return [
+      if (!isFolder)
+        const PopupMenuItem(
+          value: 'download',
+          child: Row(
+            children: [
+              Icon(Icons.download, size: 18, color: Color(0xFF34D399)),
+              SizedBox(width: 10),
+              Text('Download'),
+            ],
+          ),
+        ),
+      if (!isFolder)
+        const PopupMenuItem(
+          value: 'share',
+          child: Row(
+            children: [
+              Icon(Icons.share, size: 18, color: Color(0xFF38BDF8)),
+              SizedBox(width: 10),
+              Text('Share Link'),
+            ],
+          ),
+        ),
+      PopupMenuItem(
+        value: 'star',
+        child: Row(
+          children: [
+            Icon(
+              isStarred ? Icons.star : Icons.star_border,
+              size: 18,
+              color: const Color(0xFFFBBF24),
+            ),
+            const SizedBox(width: 10),
+            Text(isStarred ? 'Remove Star' : 'Add Star'),
+          ],
+        ),
+      ),
+      const PopupMenuItem(
+        value: 'rename',
+        child: Row(
+          children: [
+            Icon(Icons.edit_outlined, size: 18, color: Color(0xFFCBD5E1)),
+            SizedBox(width: 10),
+            Text('Rename'),
+          ],
+        ),
+      ),
+      const PopupMenuDivider(height: 1),
+      const PopupMenuItem(
+        value: 'bin',
+        child: Row(
+          children: [
+            Icon(Icons.delete_outline, size: 18, color: Color(0xFFFDA4AF)),
+            SizedBox(width: 10),
+            Text('Move to Bin', style: TextStyle(color: Color(0xFFFDA4AF))),
+          ],
+        ),
+      ),
+    ];
+  }
+
+  static Future<void> handleItemMenuAction(
+    BuildContext context,
+    ApiClient api,
+    Map<String, dynamic> item,
+    String action,
+    VoidCallback onChanged,
+  ) async {
+    final id = item['id'].toString();
+    if (action == 'download') {
+      await bulkDownloadMedia(context, api, [item]);
+    } else if (action == 'share') {
+      await shareFileLink(context, api, item);
+    } else if (action == 'star') {
+      await bulkStar(context, api, [id], item['is_starred'] != true, onChanged);
+    } else if (action == 'rename') {
+      await renameItem(context, api, item, onChanged);
+    } else if (action == 'bin') {
+      await bulkMoveToBin(context, api, [id], onChanged);
+    }
+  }
+
   static Future<void> bulkDownloadMedia(
     BuildContext context,
     ApiClient api,

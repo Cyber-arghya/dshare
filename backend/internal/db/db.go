@@ -426,6 +426,8 @@ type Store interface {
 	GetUserLatestDataExportRequest(ctx context.Context, userID string) (*DataExportRequestRecord, error)
 	FulfillDataExportRequest(ctx context.Context, id, driveURL, permissionID string) (*DataExportRequestRecord, error)
 	RevokeDataExportRequest(ctx context.Context, id string) (*DataExportRequestRecord, error)
+	RejectDataExportRequest(ctx context.Context, id string) (*DataExportRequestRecord, error)
+	DeleteDataExportRequest(ctx context.Context, id string) error
 	ListExpiredDataExportRequests(ctx context.Context, olderThan time.Duration) ([]DataExportRequestRecord, error)
 }
 
@@ -2790,6 +2792,35 @@ func (s *PgStore) RevokeDataExportRequest(ctx context.Context, id string) (*Data
 		return nil, err
 	}
 	return &r, nil
+}
+
+func (s *PgStore) RejectDataExportRequest(ctx context.Context, id string) (*DataExportRequestRecord, error) {
+	var r DataExportRequestRecord
+	err := s.pool.QueryRow(ctx,
+		`UPDATE data_export_requests
+		 SET status = 'rejected', drive_url = NULL, updated_at = TIMEZONE('utc', NOW())
+		 WHERE id = $1
+		 RETURNING id, user_id, status, drive_url, permission_id, created_at, updated_at`,
+		id,
+	).Scan(&r.ID, &r.UserID, &r.Status, &r.DriveURL, &r.PermissionID, &r.CreatedAt, &r.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (s *PgStore) DeleteDataExportRequest(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM data_export_requests WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PgStore) ListExpiredDataExportRequests(ctx context.Context, olderThan time.Duration) ([]DataExportRequestRecord, error) {

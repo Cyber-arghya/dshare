@@ -1,8 +1,8 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
 import '../services/api_client.dart';
+import '../widgets/file_actions.dart';
 
 class FullScreenGallery extends StatefulWidget {
   final ApiClient api;
@@ -147,25 +147,8 @@ class _FullScreenGalleryState extends State<FullScreenGallery>
     }
   }
 
-  Future<void> _copyCurrentLink() async {
-    final item = widget.items[_index];
-    final id = item['id'].toString();
-    try {
-      final tok = await widget.api.getMediaToken(id);
-      final link = '${widget.api.baseUrl}/files/$id/stream?token=${Uri.encodeComponent(tok)}';
-      await Clipboard.setData(ClipboardData(text: link));
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Media link copied!')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Copy failed: $e')),
-        );
-      }
-    }
+  Future<void> _shareCurrentLink() async {
+    await FileActionsHelper.shareFileLink(context, widget.api, widget.items[_index]);
   }
 
   @override
@@ -194,9 +177,9 @@ class _FullScreenGalleryState extends State<FullScreenGallery>
         ),
         actions: [
           IconButton(
-            tooltip: 'Copy Link',
-            icon: const Icon(Icons.copy),
-            onPressed: _copyCurrentLink,
+            tooltip: 'Share Link',
+            icon: const Icon(Icons.share),
+            onPressed: _shareCurrentLink,
           ),
           IconButton(
             tooltip: 'Save to Gallery',

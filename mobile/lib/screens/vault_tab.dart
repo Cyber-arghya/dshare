@@ -101,10 +101,11 @@ class _VaultTabState extends State<VaultTab> {
         onRefresh: _load,
         child: Column(
           children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              color: const Color(0xFF0F172A),
+            if (_selectedIds.isEmpty) ...[
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                color: const Color(0xFF0F172A),
               child: Row(
                 children: [
                   Expanded(
@@ -202,6 +203,7 @@ class _VaultTabState extends State<VaultTab> {
                   },
                 ),
               ),
+            ],
             if (_selectedIds.isNotEmpty)
               FileActionBar(
                 selectedCount: _selectedIds.length,
@@ -222,6 +224,22 @@ class _VaultTabState extends State<VaultTab> {
                       .cast<Map<String, dynamic>>()
                       .toList();
                   FileActionsHelper.bulkDownloadMedia(context, widget.api, sel);
+                },
+                onShareSelected: () {
+                  final sel = _files
+                      .where((f) => _selectedIds.contains(f['id'].toString()) && f['is_folder'] != true)
+                      .cast<Map<String, dynamic>>()
+                      .toList();
+                  if (sel.length == 1) {
+                    FileActionsHelper.shareFileLink(context, widget.api, sel.first);
+                  } else if (sel.length > 1) {
+                    FileActionsHelper.createAlbumDialog(
+                      context,
+                      widget.api,
+                      sel.map((e) => e['id'].toString()).toList(),
+                      () => setState(() => _selectedIds.clear()),
+                    );
+                  }
                 },
                 onStarSelected: () => FileActionsHelper.bulkStar(
                   context,
@@ -285,43 +303,22 @@ class _VaultTabState extends State<VaultTab> {
                                 isFolder ? 'Folder' : formatBytes(size),
                                 style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
                               ),
-                              trailing: PopupMenuButton<String>(
-                                onSelected: (act) {
-                                  if (act == 'star') {
-                                    FileActionsHelper.bulkStar(
-                                      context,
-                                      widget.api,
-                                      [id],
-                                      f['is_starred'] != true,
-                                      _load,
-                                    );
-                                  } else if (act == 'rename') {
-                                    FileActionsHelper.renameItem(context, widget.api, f, _load);
-                                  } else if (act == 'share') {
-                                    FileActionsHelper.shareFileLink(context, widget.api, f);
-                                  } else if (act == 'bin') {
-                                    FileActionsHelper.bulkMoveToBin(
-                                      context,
-                                      widget.api,
-                                      [id],
-                                      () {
-                                        widget.onProfileChanged();
-                                        _load();
-                                      },
-                                    );
-                                  }
-                                },
-                                itemBuilder: (_) => [
-                                  PopupMenuItem(
-                                    value: 'star',
-                                    child: Text(f['is_starred'] == true ? 'Remove Star' : 'Add Star'),
-                                  ),
-                                  const PopupMenuItem(value: 'rename', child: Text('Rename')),
-                                  if (!isFolder)
-                                    const PopupMenuItem(value: 'share', child: Text('Share Link')),
-                                  const PopupMenuItem(value: 'bin', child: Text('Move to Bin')),
-                                ],
-                              ),
+                              trailing: _selectedIds.isNotEmpty
+                                  ? null
+                                  : PopupMenuButton<String>(
+                                      color: const Color(0xFF0F172A),
+                                      onSelected: (act) => FileActionsHelper.handleItemMenuAction(
+                                        context,
+                                        widget.api,
+                                        f,
+                                        act,
+                                        () {
+                                          widget.onProfileChanged();
+                                          _load();
+                                        },
+                                      ),
+                                      itemBuilder: (_) => FileActionsHelper.buildItemMenuEntries(f),
+                                    ),
                               onLongPress: () => setState(() {
                                 if (isSelected) {
                                   _selectedIds.remove(id);
