@@ -65,6 +65,8 @@ class ApiClient {
     }
   }
 
+  Map<String, String> authHeaders() => _headers(json: false);
+
   Map<String, String> _headers({bool json = true}) {
     final h = <String, String>{};
     if (json) h['Content-Type'] = 'application/json';
@@ -74,8 +76,15 @@ class ApiClient {
     return h;
   }
 
-  Future<Map<String, dynamic>> getJson(String path) async {
-    final res = await http.get(Uri.parse('$baseUrl$path'), headers: _headers());
+  String get webUrl => baseUrl.replaceFirst('dshare-api.', 'cloud.');
+
+  Future<Map<String, dynamic>> getJson(
+    String path, {
+    Map<String, String>? extraHeaders,
+  }) async {
+    final headers = _headers();
+    if (extraHeaders != null) headers.addAll(extraHeaders);
+    final res = await http.get(Uri.parse('$baseUrl$path'), headers: headers);
     return _decode(res);
   }
 
@@ -159,6 +168,46 @@ class ApiClient {
   Future<List<dynamic>> listAlbums() async {
     final res = await getJson('/share/albums');
     return (res['albums'] as List<dynamic>?) ?? [];
+  }
+
+  Future<Map<String, dynamic>> getAlbumDetail(
+    String shortToken, {
+    String? password,
+  }) async {
+    final extra = (password != null && password.isNotEmpty)
+        ? {'X-Share-Password': password}
+        : null;
+    return getJson('/a/$shortToken', extraHeaders: extra);
+  }
+
+  Future<Map<String, dynamic>> createAlbum(
+    String title,
+    List<String> fileIds, {
+    String? password,
+  }) async {
+    final body = <String, dynamic>{
+      'title': title.trim(),
+      'file_ids': fileIds,
+    };
+    if (password != null && password.isNotEmpty) {
+      body['password'] = password;
+    }
+    return postJson('/share/album', body);
+  }
+
+  Future<void> updateAlbum(
+    String id,
+    String title,
+    List<String> fileIds,
+  ) async {
+    await patchJson('/share/album/$id', {
+      'title': title.trim(),
+      'file_ids': fileIds,
+    });
+  }
+
+  Future<void> deleteAlbum(String id) async {
+    await deleteJson('/share/album/$id');
   }
 
   static String inferMimeType(String path) {

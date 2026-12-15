@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import '../services/api_client.dart';
 import '../services/update_service.dart';
+import 'albums_tab.dart';
 import 'photos_tab.dart';
 import 'vault_tab.dart';
 import 'wallet_tab.dart';
@@ -27,12 +28,11 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _tab = 1; // Open Photos tab first like a mobile gallery app
-  List<dynamic> _albums = [];
+  final GlobalKey<AlbumsTabState> _albumsKey = GlobalKey<AlbumsTabState>();
 
   @override
   void initState() {
     super.initState();
-    _loadAlbums();
     _checkUpdatesSilently();
   }
 
@@ -65,13 +65,6 @@ class _HomeShellState extends State<HomeShell> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Cleared $mb MB image cache')),
     );
-  }
-
-  Future<void> _loadAlbums() async {
-    try {
-      final list = await widget.api.listAlbums();
-      if (mounted) setState(() => _albums = list);
-    } catch (_) {}
   }
 
   @override
@@ -124,27 +117,7 @@ class _HomeShellState extends State<HomeShell> {
               children: [
                 VaultTab(api: widget.api, onProfileChanged: widget.onRefreshProfile),
                 PhotosTab(api: widget.api, onProfileChanged: widget.onRefreshProfile),
-                RefreshIndicator(
-                  onRefresh: _loadAlbums,
-                  child: _albums.isEmpty
-                      ? ListView(
-                          children: const [
-                            SizedBox(height: 120),
-                            Center(child: Text('No albums yet.')),
-                          ],
-                        )
-                      : ListView.builder(
-                          itemCount: _albums.length,
-                          itemBuilder: (_, i) {
-                            final a = _albums[i] as Map<String, dynamic>;
-                            return ListTile(
-                              leading: const Icon(Icons.photo_album, color: Color(0xFF38BDF8)),
-                              title: Text((a['title'] ?? 'Album').toString()),
-                              subtitle: Text('${a['item_count'] ?? 0} items'),
-                            );
-                          },
-                        ),
-                ),
+                AlbumsTab(key: _albumsKey, api: widget.api),
                 WalletTab(
                   api: widget.api,
                   user: widget.user,
@@ -156,7 +129,12 @@ class _HomeShellState extends State<HomeShell> {
           ? null
           : NavigationBar(
               selectedIndex: _tab,
-              onDestinationSelected: (i) => setState(() => _tab = i),
+              onDestinationSelected: (i) {
+                setState(() => _tab = i);
+                if (i == 2) {
+                  _albumsKey.currentState?.reload();
+                }
+              },
               destinations: const [
                 NavigationDestination(icon: Icon(Icons.folder), label: 'Vault'),
                 NavigationDestination(icon: Icon(Icons.photo), label: 'Photos'),
