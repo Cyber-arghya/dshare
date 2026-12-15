@@ -56,15 +56,15 @@ jobs:
           kts = Path("mobile/android/build.gradle.kts")
           if kts.exists():
               s = kts.read_text(encoding="utf-8")
-              s += """
-          subprojects {
-              plugins.withId("com.android.library") {
-                  extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
-                      compileSdk = 36
+              hook = """    afterEvaluate {
+                  if (extensions.findByName("android") != null) {
+                      extensions.configure<com.android.build.gradle.BaseExtension>("android") {
+                          compileSdkVersion(36)
+                      }
                   }
               }
-          }
-          """
+              project.evaluationDependsOn(":app")"""
+              s = s.replace('project.evaluationDependsOn(":app")', hook, 1)
               kts.write_text(s, encoding="utf-8")
           EOF
 
