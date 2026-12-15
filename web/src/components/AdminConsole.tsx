@@ -1610,34 +1610,48 @@ export function AdminConsole({
               </div>
 
               {isAdmin && managedUser.role !== "admin" && (
-                <div className="space-y-2 rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3">
-                  <label className="block font-medium text-emerald-300">
-                    Offline Payment / Add Access Days
-                  </label>
-                  <div className="grid grid-cols-3 gap-2">
-                    <input
-                      type="number"
-                      min={1}
-                      value={offlineDays}
-                      onChange={(e) => setOfflineDays(e.target.value)}
-                      placeholder="Days (30)"
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      value={offlineAmount}
-                      onChange={(e) => setOfflineAmount(e.target.value)}
-                      placeholder="Amount BDT"
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
-                    />
-                    <input
-                      type="text"
-                      value={offlineRef}
-                      onChange={(e) => setOfflineRef(e.target.value)}
-                      placeholder="Cash / Note"
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
-                    />
+                <div className="space-y-2.5 rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <label className="block font-semibold text-emerald-300">
+                      Offline Payment / Add Access Days
+                    </label>
+                    <span className="text-[11px] text-slate-400">
+                      Extends Next Payment Date &amp; logs manual payment
+                    </span>
+                  </div>
+                  <div className="grid gap-2.5 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-400">Days to Add</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={offlineDays}
+                        onChange={(e) => setOfflineDays(e.target.value)}
+                        placeholder="e.g. 30"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-400">Amount (BDT)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={offlineAmount}
+                        onChange={(e) => setOfflineAmount(e.target.value)}
+                        placeholder="e.g. 100"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-400">Method / Reference</label>
+                      <input
+                        type="text"
+                        value={offlineRef}
+                        onChange={(e) => setOfflineRef(e.target.value)}
+                        placeholder="e.g. Cash / Hand"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                      />
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -1657,9 +1671,9 @@ export function AdminConsole({
                         },
                       });
                     }}
-                    className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
+                    className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500"
                   >
-                    + Add Access Days
+                    + Add {Math.max(1, Number.parseInt(offlineDays, 10) || 30)} Days
                   </button>
                 </div>
               )}
