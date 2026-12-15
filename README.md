@@ -31,20 +31,22 @@ For full architectural context, codebase map, engineering invariants, and user m
 - **How to start:** Open the vault URL -> click **Use Invite Code** -> enter email, password, and invite code.
 
 ### Option B: Self-Host Your Own Dshare (Admin / Owner)
-Anyone with a **Gmail account** can run their own Dshare instance for **\$0** (zero server storage needed — your Google Drive holds all encrypted/isolated user files):
+Anyone with a **Gmail account** can run their own Dshare instance for **\$0** (zero server storage needed — your Google Drive holds all isolated user files):
 1. **Google Account + Free Google Drive API OAuth Credentials:**
    - Go to [Google Cloud Console](https://console.cloud.google.com/) -> create a free project (no credit card / billing required) -> enable **Google Drive API**.
-   - Configure **OAuth Consent Screen** (External; add your email under **Test users** while in testing, or publish the app).
-   - Create **OAuth 2.0 Client ID (Web application)** and add your callback URL under **Authorized redirect URIs**:
-     - Local: `http://localhost:8080/migrate/google/callback`
-     - Public domain: `https://<your-api-domain>/migrate/google/callback`
-2. **Master Google Drive Folder:**
-   - Create a folder named `PrivateCloud_Users` in your Google Drive and copy its Folder ID from the URL (`https://drive.google.com/drive/folders/<FOLDER_ID>`).
-3. **Runtime (Pick One):**
-   - **Docker Desktop / VPS (Recommended):** Follow *Quick Self-Host Deployment* below.
-   - **Local Windows / Linux:** Go 1.22+, Node.js 20+, PostgreSQL 16+ (or use [`scripts/start-dshare.ps1`](scripts/start-dshare.ps1) on Windows).
-4. *(Optional)* **Public Sharing Domain:** Connect any domain to a free **Cloudflare Tunnel** (`cloudflared`) pointing to `:3000` (Web) and `:8080` (Go API).
-5. **First-Run Setup Wizard:** Open `http://localhost:3000` -> create your Admin account -> enter your Google Client ID, Client Secret, and `PrivateCloud_Users` Folder ID -> generate **Invite Codes** in the **Admin** tab for family/friends.
+   - Configure **Google Auth Platform / OAuth Consent Screen** (**External**; add your Master Gmail under **Test users** or click **Publish App**) and add scope `https://www.googleapis.com/auth/drive`.
+   - Create **OAuth 2.0 Client ID (Web application)** and add under **Authorized redirect URIs**:
+     - Setup Wizard & local OAuth: `http://localhost:8080/migrate/google/callback`
+     - Docker host API (for secondary Gmail migration): `http://localhost:4321/migrate/google/callback`
+     - Public domain (if using Cloudflare Tunnel): `https://<your-api-domain>/migrate/google/callback`
+2. **Runtime (Pick One):**
+   - **Docker Desktop / VPS (Recommended):** Follow *Minimum-Click Self-Host Deployment* below.
+   - **Local Windows / Linux:** Go 1.23+, Node.js 22+, PostgreSQL 16+ (or use [`scripts/start-dshare.ps1`](scripts/start-dshare.ps1) on Windows).
+3. *(Optional)* **Public Sharing Domain:** Connect any domain to a free **Cloudflare Tunnel** (`cloudflared`) pointing to `http://127.0.0.1:3000` (Web) and `http://127.0.0.1:8080` (Go API) inside the container.
+4. **First-Time Setup Wizard (`http://localhost:4320`):**
+   - Enter **Admin Email**, **Password** (min 8 chars), and **Quota (TB)** (default `5`).
+   - Enter **Google Client ID** & **Google Client Secret** -> click **Authorize Google Drive** -> approve with your Master Gmail -> copy the full redirect URL (containing `?code=...`) from the browser address bar and paste it into **Paste redirect URL or authorization code**.
+   - Click **Complete Setup & Launch** — Dshare **automatically creates** the `PrivateCloud_Users` folder on your Master Google Drive and signs you in as Admin. Then generate **Invite Codes** in the **Admin** tab for family/friends.
 
 ## Minimum-Click Self-Host Deployment (1 Container — Windows / Ubuntu / VPS)
 

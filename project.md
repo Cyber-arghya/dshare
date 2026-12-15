@@ -30,7 +30,7 @@ Build a fast, secure, self-hosted **5TB Private Cloud** backed by a single maste
 ## 3. Core Architecture & How Each Workflow Works
 
 ### A. Authentication, Setup & Multi-User Isolation
-- **First-Run Setup (`SetupWizard`):** `GET /setup/status` checks if an admin exists and if Google Drive OAuth credentials are configured. Admin configures Google OAuth + `PrivateCloud_Users` root folder once.
+- **First-Run Setup (`SetupWizard`):** `GET /setup/status` checks if an admin exists and if Google Drive OAuth credentials are configured. Admin enters Client ID, Client Secret, authorizes Google Drive (pasting the OAuth redirect URL/code), and the backend automatically provisions the `PrivateCloud_Users` root folder.
 - **Invite-Only Registration:** Admins generate one-time invite tokens (`POST /admin/invites`) with custom storage quotas. Used invite tokens are deleted/marked consumed cleanly.
 - **JWT + Per-User Isolation:** All `/files`, `/share`, `/migrate` routes validate JWT via `RequireAuth` and scope every SQL query by `user_id`. Passwords use Argon2id/bcrypt (`internal/security`).
 - **Admin Console (`AdminConsole.tsx`):** View system storage stats, manage users (update quota, role, disable/delete), and manage/revoke invites.
@@ -126,7 +126,7 @@ Build a fast, secure, self-hosted **5TB Private Cloud** backed by a single maste
 ## 6. User Manual
 
 ### For Admins
-1. Open `cloud.arghya.bond` (or `http://localhost:3000`). On first run, complete the **Setup Wizard** with Google OAuth Client ID/Secret and Master Drive folder ID.
+1. Open `cloud.arghya.bond` (or `http://localhost:4320`). On first run, complete **Dshare First-Time Setup** with Admin Email/Password/Quota, Google Client ID/Secret, and **Authorize Google Drive** (paste the redirect URL/code; `PrivateCloud_Users` is auto-created on your Master Drive).
 2. Go to the **Admin** tab to fulfill **Data Export Requests**, generate **Smart Pre-Configured Invite Links** (with Role, Valid Days / Lifetime Free, Gmail Slots, and Storage Quota), assign **Moderator** pools, manage per-user **Gmail OAuth Slots** (Admin is unlimited `∞`; non-admin defaults to `1`), add **Offline Payment / Access Days**, or manage users (quotas, billing, reset PW links — all protected by Confirm/Cancel pop-ups).
 3. **bKash & Termux:API Auto-Verifier (Fresh Phone Minimum-Click Setup):**
    - Install **Termux** + **Termux:API** from F-Droid, allow **SMS** permission for **Termux:API**, and set **Battery -> Unrestricted** for both apps.
