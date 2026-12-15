@@ -141,10 +141,13 @@ func main() {
 	r.Post("/setup/complete", setupHandler.CompleteSetup)
 
 	r.Post("/auth/bootstrap-admin", authHandler.BootstrapAdmin)
-	r.Post("/auth/register", authHandler.Register)
-	r.Post("/auth/login", authHandler.Login)
-	r.Post("/auth/reset-password", authHandler.ResetPassword)
-	r.Post("/auth/forgot-password", authHandler.ForgotPasswordRequest)
+	r.Group(func(r chi.Router) {
+		r.Use(handlers.RateLimitByIP(15, time.Minute))
+		r.Post("/auth/register", authHandler.Register)
+		r.Post("/auth/login", authHandler.Login)
+		r.Post("/auth/reset-password", authHandler.ResetPassword)
+		r.Post("/auth/forgot-password", authHandler.ForgotPasswordRequest)
+	})
 	r.Get("/s/{token}", shareHandler.GetShareInfo)
 	r.Get("/s/{token}/download", shareHandler.DownloadShareLink)
 	r.Get("/a/{token}", shareHandler.GetAlbumInfo)
@@ -263,27 +266,32 @@ func main() {
 		})
 	})
 
-	// Background billing expiry + portable daily Cloudflare R2 backup ticker
-	go func() {
-		_ = store.ProcessBillingGraceAndSuspensions(context.Background())
+	// Background billing expiry, 7-day export link auto-revoke & portable daily Cloudflare R2 backup ticker
+	runMaintenance := func() {
+		bgCtx := context.Background()
+		_ = store.ProcessBillingGraceAndSuspensions(bgCtx)
+		if expiredExports, eErr := store.ListExpiredDataExportRequests(bgCtx, 7*24*time.Hour); eErr == nil {
+			for _, ex := range expiredExports {
+				if ex.PermissionID != nil && *ex.PermissionID != "" && driveClient.IsConfigured() {
+					_ = driveClient.RevokePermission(bgCtx, ex.FolderID, *ex.PermissionID)
+				}
+				_, _ = store.RevokeDataExportRequest(bgCtx, ex.ID)
+			}
+		}
 		if r2Cfg.IsConfigured() {
-			if n, bErr := backup.RunDailyBackupIfDue(context.Background(), r2Cfg, cfg.DatabaseURL, store, false); bErr != nil {
+			if n, bErr := backup.RunDailyBackupIfDue(bgCtx, r2Cfg, cfg.DatabaseURL, store, false); bErr != nil {
 				log.Printf("daily R2 backup check failed: %v", bErr)
 			} else if n > 0 {
 				log.Printf("daily R2 backup uploaded (%d bytes)", n)
 			}
 		}
+	}
+	go func() {
+		runMaintenance()
 		ticker := time.NewTicker(1 * time.Hour)
 		defer ticker.Stop()
 		for range ticker.C {
-			_ = store.ProcessBillingGraceAndSuspensions(context.Background())
-			if r2Cfg.IsConfigured() {
-				if n, bErr := backup.RunDailyBackupIfDue(context.Background(), r2Cfg, cfg.DatabaseURL, store, false); bErr != nil {
-					log.Printf("hourly R2 backup check failed: %v", bErr)
-				} else if n > 0 {
-					log.Printf("daily R2 backup uploaded (%d bytes)", n)
-				}
-			}
+			runMaintenance()
 		}
 	}()
 

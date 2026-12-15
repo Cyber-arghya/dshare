@@ -58,7 +58,7 @@ Everything (**PostgreSQL 16 + Go API `:4321` + Next.js `:4320` + optional Cloudf
    ```bash
    cp .env.prod.example .env
    ```
-   Set `POSTGRES_PASSWORD`, `JWT_SECRET` (32+ chars), `ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`, `API_URL`, and optional `CLOUDFLARE_TUNNEL_TOKEN`. *(For local `http://localhost:4320`, you can skip editing `.env`.)*
+   Set `POSTGRES_PASSWORD`, `JWT_SECRET` (32+ chars), `ALLOWED_ORIGINS`, `NEXT_PUBLIC_API_URL`, `API_URL`, optional `CLOUDFLARE_TUNNEL_TOKEN`, and optional **Cloudflare R2** keys (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`) for automatic OS-independent daily DB backups. *(For local `http://localhost:4320`, you can skip editing `.env`.)*
 3. Build and start the single container:
    ```bash
    docker compose up -d --build

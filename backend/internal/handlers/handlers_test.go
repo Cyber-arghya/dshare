@@ -438,6 +438,9 @@ func (m *mockStore) FulfillDataExportRequest(ctx context.Context, id, driveURL, 
 func (m *mockStore) RevokeDataExportRequest(ctx context.Context, id string) (*db.DataExportRequestRecord, error) {
 	return &db.DataExportRequestRecord{ID: id, Status: "revoked"}, nil
 }
+func (m *mockStore) ListExpiredDataExportRequests(ctx context.Context, olderThan time.Duration) ([]db.DataExportRequestRecord, error) {
+	return nil, nil
+}
 
 type mockDrive struct {
 	lastOrigin string
@@ -732,5 +735,30 @@ func TestExtractDriveID(t *testing.T) {
 		if got := extractDriveID(tc.in); got != tc.want {
 			t.Fatalf("extractDriveID(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestRateLimitByIP(t *testing.T) {
+	mw := RateLimitByIP(3, time.Minute)
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for i := 0; i < 3; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/auth/login", nil)
+		req.RemoteAddr = "203.0.113.10:12345"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("attempt %d: expected 200, got %d", i+1, rec.Code)
+		}
+	}
+
+	req4 := httptest.NewRequest(http.MethodPost, "/auth/login", nil)
+	req4.RemoteAddr = "203.0.113.10:12345"
+	rec4 := httptest.NewRecorder()
+	handler.ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusTooManyRequests {
+		t.Fatalf("attempt 4: expected 429, got %d", rec4.Code)
 	}
 }

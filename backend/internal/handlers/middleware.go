@@ -2,8 +2,10 @@ package handlers
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dshare/private-cloud/internal/db"
@@ -123,6 +125,61 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+type rateLimitBucket struct {
+	count   int
+	resetAt time.Time
+}
+
+// RateLimitByIP restricts an endpoint to maxRequests per window for each client IP.
+func RateLimitByIP(maxRequests int, window time.Duration) func(http.Handler) http.Handler {
+	var mu sync.Mutex
+	buckets := make(map[string]rateLimitBucket)
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))
+			if ip == "" {
+				ip = strings.TrimSpace(r.Header.Get("X-Real-IP"))
+			}
+			if ip == "" {
+				host, _, err := net.SplitHostPort(r.RemoteAddr)
+				if err == nil && host != "" {
+					ip = host
+				} else {
+					ip = r.RemoteAddr
+				}
+			}
+
+			now := time.Now()
+			mu.Lock()
+			if len(buckets) > 2048 {
+				for k, b := range buckets {
+					if now.After(b.resetAt) {
+						delete(buckets, k)
+					}
+				}
+			}
+			b, ok := buckets[ip]
+			if !ok || now.After(b.resetAt) {
+				b = rateLimitBucket{count: 1, resetAt: now.Add(window)}
+				buckets[ip] = b
+				mu.Unlock()
+				next.ServeHTTP(w, r)
+				return
+			}
+			if b.count >= maxRequests {
+				mu.Unlock()
+				writeError(w, http.StatusTooManyRequests, "too many requests — please wait a minute and try again")
+				return
+			}
+			b.count++
+			buckets[ip] = b
+			mu.Unlock()
 			next.ServeHTTP(w, r)
 		})
 	}

@@ -426,6 +426,7 @@ type Store interface {
 	GetUserLatestDataExportRequest(ctx context.Context, userID string) (*DataExportRequestRecord, error)
 	FulfillDataExportRequest(ctx context.Context, id, driveURL, permissionID string) (*DataExportRequestRecord, error)
 	RevokeDataExportRequest(ctx context.Context, id string) (*DataExportRequestRecord, error)
+	ListExpiredDataExportRequests(ctx context.Context, olderThan time.Duration) ([]DataExportRequestRecord, error)
 }
 
 // PgStore implements Store backed by PostgreSQL (Supabase).
@@ -2760,4 +2761,29 @@ func (s *PgStore) RevokeDataExportRequest(ctx context.Context, id string) (*Data
 		return nil, err
 	}
 	return &r, nil
+}
+
+func (s *PgStore) ListExpiredDataExportRequests(ctx context.Context, olderThan time.Duration) ([]DataExportRequestRecord, error) {
+	cutoff := time.Now().UTC().Add(-olderThan)
+	rows, err := s.pool.Query(ctx,
+		`SELECT der.id, der.user_id, u.drive_root_folder_id, der.permission_id
+		 FROM data_export_requests der
+		 JOIN users u ON u.id = der.user_id
+		 WHERE der.status = 'ready' AND der.updated_at < $1`,
+		cutoff,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []DataExportRequestRecord
+	for rows.Next() {
+		var r DataExportRequestRecord
+		if err := rows.Scan(&r.ID, &r.UserID, &r.FolderID, &r.PermissionID); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
