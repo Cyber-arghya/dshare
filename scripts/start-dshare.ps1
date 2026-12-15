@@ -7,7 +7,6 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
-$RepoRoot = Split-Path -Parent $PSScriptRoot
 $WslDistro = "Ubuntu-24.04"
 
 if ($Watch) { $Action = "heal" }
