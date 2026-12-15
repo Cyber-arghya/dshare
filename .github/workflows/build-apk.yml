@@ -52,6 +52,22 @@ jobs:
               text = text.replace("<application", perms + "    <application", 1)
           text = re.sub(r'android:label="[^"]+"', 'android:label="Dshare"', text, count=1)
           manifest_path.write_text(text, encoding="utf-8")
+
+          kts = Path("mobile/android/build.gradle.kts")
+          if kts.exists():
+              s = kts.read_text(encoding="utf-8")
+              s += """
+          subprojects {
+              afterEvaluate {
+                  if (extensions.findByName("android") != null) {
+                      extensions.configure<com.android.build.gradle.BaseExtension>("android") {
+                          compileSdkVersion(36)
+                      }
+                  }
+              }
+          }
+          """
+              kts.write_text(s, encoding="utf-8")
           EOF
 
       - name: Install dependencies & analyze
