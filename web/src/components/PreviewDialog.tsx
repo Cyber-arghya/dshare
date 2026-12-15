@@ -7,6 +7,15 @@ import { API_BASE, apiFetch, FileItem, formatBytes } from "@/lib/api";
 const PREVIEW_BLOB_CACHE = new Map<string, string>();
 const MAX_CACHE_SIZE = 30;
 
+export function clearPreviewCache(): number {
+  const count = PREVIEW_BLOB_CACHE.size;
+  for (const url of PREVIEW_BLOB_CACHE.values()) {
+    if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+  }
+  PREVIEW_BLOB_CACHE.clear();
+  return count;
+}
+
 async function fetchCachedImageUrl(fileId: string, streamUrl: string): Promise<string> {
   const cached = PREVIEW_BLOB_CACHE.get(fileId);
   if (cached) return cached;

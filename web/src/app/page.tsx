@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   CloudDownload,
   CreditCard,
+  Eraser,
   FolderHeart,
   HardDrive,
   Image as ImageIcon,
@@ -35,7 +36,7 @@ import { MySharesPanel } from "@/components/MySharesPanel";
 import { NotificationBell } from "@/components/NotificationBell";
 import { RequestMyDataCard } from "@/components/RequestMyDataCard";
 import { PhotosPanel } from "@/components/PhotosPanel";
-import { PreviewDialog } from "@/components/PreviewDialog";
+import { PreviewDialog, clearPreviewCache } from "@/components/PreviewDialog";
 import { SetupWizard } from "@/components/SetupWizard";
 import { ShareDialog } from "@/components/ShareDialog";
 import { StarredPanel } from "@/components/StarredPanel";
@@ -96,6 +97,7 @@ export default function HomePage() {
   const [showForgot, setShowForgot] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotMsg, setForgotMsg] = useState<string | null>(null);
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null);
   const [showChangePW, setShowChangePW] = useState(false);
   const [currPW, setCurrPW] = useState("");
   const [newPW, setNewPW] = useState("");
@@ -488,6 +490,20 @@ export default function HomePage() {
                   <span>৳{user.wallet_balance_bdt ?? 0}</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const n = clearPreviewCache();
+                  setCacheNotice(n > 0 ? `Cleared (${n})` : "Cleared");
+                  setTimeout(() => setCacheNotice(null), 2000);
+                }}
+                title="Delete Image Cache"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 p-2 text-xs font-medium text-slate-300 hover:bg-slate-800 sm:px-2.5 sm:py-1.5"
+              >
+                <Eraser className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{cacheNotice || "Clear Cache"}</span>
+              </button>
 
               <button
                 type="button"

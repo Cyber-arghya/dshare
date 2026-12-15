@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import '../services/api_client.dart';
 import '../services/update_service.dart';
 import 'photos_tab.dart';
@@ -42,6 +44,29 @@ class _HomeShellState extends State<HomeShell> {
     } catch (_) {}
   }
 
+  Future<void> _clearMediaCache() async {
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    var freedBytes = 0;
+    try {
+      final base = await getTemporaryDirectory();
+      final dir = Directory('${base.path}/dshare_media_cache');
+      if (await dir.exists()) {
+        await for (final f in dir.list(recursive: true, followLinks: false)) {
+          if (f is File) {
+            freedBytes += await f.length();
+          }
+        }
+        await dir.delete(recursive: true);
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    final mb = (freedBytes / (1024 * 1024)).toStringAsFixed(1);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Cleared $mb MB image cache')),
+    );
+  }
+
   Future<void> _loadAlbums() async {
     try {
       final list = await widget.api.listAlbums();
@@ -73,6 +98,11 @@ class _HomeShellState extends State<HomeShell> {
           ],
         ),
         actions: [
+          IconButton(
+            onPressed: _clearMediaCache,
+            icon: const Icon(Icons.cleaning_services_outlined),
+            tooltip: 'Clear Image Cache',
+          ),
           IconButton(
             onPressed: () async {
               await widget.api.saveToken(null);
